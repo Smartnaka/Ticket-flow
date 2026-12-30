@@ -670,6 +670,37 @@ class DatabaseEngine {
     }
   }
 
+  public persistTicketCheckIn(ticket: Ticket, audit: Omit<AuditLog, 'id' | 'created_at'>): void {
+    const currentTicket = this.tickets.get(ticket.id);
+    if (!currentTicket || currentTicket.status !== 'VALID') {
+      throw new Error('Ticket is no longer eligible for check-in');
+    }
+
+    const previousTicket: Ticket = { ...currentTicket };
+    const auditEntry: AuditLog = {
+      id: `audit_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      ...audit,
+      created_at: new Date().toISOString(),
+    };
+
+    this.sqlite.exec('BEGIN IMMEDIATE');
+    this.persistenceBatchDepth += 1;
+    try {
+      this.tickets.set(ticket.id, ticket);
+      this.auditLogs.unshift(auditEntry);
+      this.persist(true);
+      this.sqlite.exec('COMMIT');
+    } catch (error) {
+      try { this.sqlite.exec('ROLLBACK'); } catch { /* transaction may already be closed */ }
+      Map.prototype.set.call(this.tickets, ticket.id, previousTicket);
+      const auditIndex = this.auditLogs.indexOf(auditEntry);
+      if (auditIndex >= 0) this.auditLogs.splice(auditIndex, 1);
+      throw error;
+    } finally {
+      this.persistenceBatchDepth -= 1;
+    }
+  }
+
   // --- Order Queries ---
   public getOrderById(id: string): Order | undefined {
     const ord = this.orders.get(id);
