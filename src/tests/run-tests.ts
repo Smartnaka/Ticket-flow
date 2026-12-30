@@ -231,6 +231,37 @@ async function runAllTests() {
   const totalPersistedForOrd = Array.from(db.tickets.values()).filter((t) => t.order_id === concurrentOrdId).length;
   assert(genA.length === 2 && genB.length === 2 && totalPersistedForOrd === 2, 'Concurrent ticket generation produced exactly 2 unique tickets');
 
+  const inventoryAfterGeneration = db.ticketTypes.get('tt_regular_001')!;
+  assert(
+    inventoryAfterGeneration.quantity_sold === 51 && inventoryAfterGeneration.quantity_reserved === 0,
+    'Each issued ticket consumes exactly one reserved inventory unit',
+  );
+
+  await TicketService.generateTicketsForOrder(concurrentOrdId);
+  const inventoryAfterRetry = db.ticketTypes.get('tt_regular_001')!;
+  assert(
+    inventoryAfterRetry.quantity_sold === inventoryAfterGeneration.quantity_sold &&
+      inventoryAfterRetry.quantity_reserved === inventoryAfterGeneration.quantity_reserved,
+    'Repeated fulfilment does not consume inventory twice',
+  );
+
+  const invalidTicket = {
+    ...genA[0],
+    id: `tkt_atomic_failure_${Date.now()}`,
+    ticket_number: `TKT-ATOMIC-${Date.now()}`,
+    ticket_type_id: 'tt_missing_atomic_test',
+  };
+  let atomicFailureRejected = false;
+  try {
+    db.persistTicketAndFinalizeSale(invalidTicket);
+  } catch {
+    atomicFailureRejected = true;
+  }
+  assert(
+    atomicFailureRejected && !db.tickets.has(invalidTicket.id),
+    'Atomic fulfilment rejects missing ticket types without persisting a ticket',
+  );
+
   const lateFailPayload = JSON.stringify({
     event: 'charge.failed',
     id: `evt_late_fail_${concurrentRef}`,
