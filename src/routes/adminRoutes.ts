@@ -147,6 +147,7 @@ router.get('/transactions', async (req: Request, res: Response) => {
       provider_reference: latestPayment?.provider_reference || null,
       refund_status: latestRefund?.status || 'NONE',
       refund_amount_kobo: refunds.reduce((sum, refund) => sum + (refund.status === 'REFUNDED' ? refund.amount_kobo : 0), 0),
+      refundable_remaining_kobo: Math.max(0, order.total_kobo - refunds.reduce((sum, refund) => sum + (['PENDING', 'PROCESSING', 'REFUNDED'].includes(refund.status) ? refund.amount_kobo : 0), 0)),
       ticket_count: tickets.length,
       expected_ticket_count: expectedTickets,
       fulfillment_status: fulfillmentStatus,
