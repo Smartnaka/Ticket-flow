@@ -1,31 +1,37 @@
 import { Request, Response, Router } from 'express';
 import { db } from '../db/database';
 import { getCurrentProviderName, getPaymentProvider, setPaymentProviderDefault } from '../services/payment/factory';
-import { PaystackSandboxProvider } from '../services/payment/paystack';
 import { WebhookService } from '../services/webhook';
 
 const router = Router();
 
-// POST /api/dev/simulate-webhook (Simulates payment provider webhook postback)
+// All routes in this router are protected by requireFirebaseAdmin in server.ts
+
+// POST /api/dev/simulate-webhook
 router.post('/simulate-webhook', async (req: Request, res: Response) => {
   const { payment_reference, provider_name, event_type, is_duplicate } = req.body;
 
-  const order = db.getOrderByReference(payment_reference);
+  if (typeof payment_reference !== 'string' || !payment_reference.trim()) {
+    return res.status(400).json({ error: 'Valid payment_reference is required' });
+  }
+
+  const order = db.getOrderByReference(payment_reference.trim());
   if (!order) {
     return res.status(404).json({ error: `Order with reference ${payment_reference} not found` });
   }
 
-  const provider = provider_name || getCurrentProviderName();
+  const provider = provider_name === 'paystack' || provider_name === 'flutterwave' || provider_name === 'bachs'
+    ? provider_name
+    : getCurrentProviderName();
   const defaultEventType = provider === 'bachs' ? 'collection.succeeded' : 'charge.success';
-  const type = event_type || defaultEventType;
+  const type = typeof event_type === 'string' && event_type.trim() ? event_type.trim() : defaultEventType;
 
-  // Construct payload
   const rawPayload = JSON.stringify({
     event: type,
-    id: is_duplicate ? `evt_sim_${payment_reference}` : `evt_sim_${payment_reference}_${Date.now()}`,
+    id: is_duplicate ? `evt_sim_${order.payment_reference}` : `evt_sim_${order.payment_reference}_${Date.now()}`,
     data: {
-      reference: payment_reference,
-      custom_reference: payment_reference,
+      reference: order.payment_reference,
+      custom_reference: order.payment_reference,
       amount: order.total_kobo,
       currency: order.currency,
       status: 'success',
@@ -41,11 +47,10 @@ router.post('/simulate-webhook', async (req: Request, res: Response) => {
     : 'sim_signature';
 
   const webhookRes = await WebhookService.processPaymentWebhook(provider, rawPayload, signature);
-
   res.json({ simulationResult: webhookRes });
 });
 
-// POST /api/dev/trigger-order-expiration (Forces expiration check runner)
+// POST /api/dev/trigger-order-expiration
 router.post('/trigger-order-expiration', (req: Request, res: Response) => {
   const count = db.expirePendingOrders();
   res.json({ expired_orders_count: count, timestamp: new Date().toISOString() });

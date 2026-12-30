@@ -1,5 +1,6 @@
-import { Request, Response, Router } from 'express';
+import { Response, Router } from 'express';
 import { db } from '../db/database';
+import { AuthenticatedRequest, requireFirebaseAuth } from '../middleware/firebaseAuth';
 import { EmailService } from '../services/email';
 import { getPaymentProvider } from '../services/payment/factory';
 import { TicketService } from '../services/ticket';
@@ -7,17 +8,22 @@ import { Payment } from '../types';
 
 const router = Router();
 
-// POST /api/payments/initialize
-router.post('/initialize', async (req: Request, res: Response) => {
+// POST /api/payments/initialize (Order owner or Admin only)
+router.post('/initialize', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const user = req.verifiedUser!;
   const { order_id, provider_name, callback_url } = req.body;
 
   if (!order_id) {
     return res.status(400).json({ error: 'order_id is required' });
   }
 
-  const order = db.getOrderById(order_id);
+  const order = db.getOrderById(String(order_id));
   if (!order) {
     return res.status(404).json({ error: 'Order not found' });
+  }
+
+  if (order.customer_id !== user.uid && !user.isAdmin) {
+    return res.status(403).json({ error: 'Access denied' });
   }
 
   if (order.status === 'PAID') {
@@ -31,6 +37,11 @@ router.post('/initialize', async (req: Request, res: Response) => {
   const provider = getPaymentProvider(provider_name);
 
   try {
+    const safeCallback =
+      typeof callback_url === 'string' && (callback_url.startsWith('https://') || callback_url.startsWith('http://'))
+        ? callback_url
+        : `${process.env.APP_URL || 'http://localhost:3000'}/payment-status?ref=${order.payment_reference}`;
+
     const initResponse = await provider.initializePayment({
       order_id: order.id,
       amount_kobo: order.total_kobo,
@@ -39,7 +50,7 @@ router.post('/initialize', async (req: Request, res: Response) => {
       customer_email: order.customer_email,
       customer_name: order.customer_name,
       reference: order.payment_reference,
-      callback_url: callback_url || `${process.env.APP_URL || 'http://localhost:3000'}/payment-status?ref=${order.payment_reference}`,
+      callback_url: safeCallback,
     });
 
     const paymentRecord: Payment = {
@@ -58,7 +69,7 @@ router.post('/initialize', async (req: Request, res: Response) => {
     db.payments.set(paymentRecord.id, paymentRecord);
 
     db.addAuditLog({
-      actor_id: order.customer_id,
+      actor_id: user.uid,
       actor_role: 'CUSTOMER',
       action: 'PAYMENT_INITIALIZED',
       entity_type: 'PAYMENT',
@@ -76,13 +87,25 @@ router.post('/initialize', async (req: Request, res: Response) => {
   }
 });
 
-// GET /api/payments/verify/:reference (Alternative verification helper)
-router.get('/verify/:reference', async (req: Request, res: Response) => {
+// GET /api/payments/verify/:reference (Order owner, event organizer, or Admin only)
+router.get('/verify/:reference', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const user = req.verifiedUser!;
   const { reference } = req.params;
   const order = db.getOrderByReference(reference);
 
   if (!order) {
     return res.status(404).json({ error: 'Order not found' });
+  }
+
+  const event = db.getEventById(order.event_id);
+  const organizer = event
+    ? Array.from(db.organizers.values()).find((o) => o.id === event.organizer_id)
+    : undefined;
+  const isOwner = order.customer_id === user.uid;
+  const isEventOwner = organizer?.user_id === user.uid || event?.organizer_id === `org_${user.uid}`;
+
+  if (!isOwner && !isEventOwner && !user.isAdmin) {
+    return res.status(403).json({ error: 'Access denied' });
   }
 
   if (order.status === 'PAID') {

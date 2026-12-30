@@ -1,0 +1,562 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Security Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email == 'adeotiisrael2022@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin()
+        || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isSafeUrl(url) {
+      return url is string
+        && url.size() <= 500
+        && (url == '' || url.matches('^https://.*') || url.matches('^http://.*') || url.matches('^/src/assets/images/.*'));
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() >= 3 && email.size() <= 254 && email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    // --- Validation Blueprints (called on BOTH create & update) ---
+    function isValidUser(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && isValidEmail(data.email)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && data.role in ['CUSTOMER', 'ORGANIZER', 'ADMIN']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrganizerProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'organizationName', 'isVerified', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'organizationName', 'bio', 'website', 'isVerified', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.organizationName is string && data.organizationName.size() >= 2 && data.organizationName.size() <= 140
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 500))
+        && (!('website' in data) || isSafeUrl(data.website))
+        && data.isVerified is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEvent(data, eventId) {
+      return data.keys().hasAll([
+          'id', 'organizerUid', 'organizerName', 'title', 'slug', 'description',
+          'coverImage', 'venue', 'city', 'country', 'category',
+          'startDate', 'endDate', 'status', 'maxCapacity', 'minPriceKobo', 'totalSold',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'organizerUid', 'organizerName', 'title', 'slug', 'description',
+          'coverImage', 'venue', 'city', 'country', 'category',
+          'startDate', 'endDate', 'status', 'maxCapacity', 'minPriceKobo', 'totalSold',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == eventId
+        && isValidId(data.organizerUid)
+        && data.organizerName is string && data.organizerName.size() >= 1 && data.organizerName.size() <= 140
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 180 && data.slug.matches('^[a-z0-9\\-]+$')
+        && data.description is string && data.description.size() >= 10 && data.description.size() <= 3000
+        && isSafeUrl(data.coverImage)
+        && data.venue is string && data.venue.size() >= 2 && data.venue.size() <= 180
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 100
+        && data.country is string && data.country.size() >= 2 && data.country.size() <= 100
+        && data.category in ['Technology', 'Music', 'Art & Design', 'Culinary', 'Business', 'Culture', 'Wellness', 'General']
+        && data.startDate is string && data.startDate.size() >= 4 && data.startDate.size() <= 64
+        && data.endDate is string && data.endDate.size() >= 4 && data.endDate.size() <= 64
+        && data.status in ['DRAFT', 'PUBLISHED', 'CANCELLED', 'COMPLETED']
+        && data.maxCapacity is number && data.maxCapacity >= 1 && data.maxCapacity <= 1000000
+        && data.minPriceKobo is number && data.minPriceKobo >= 0 && data.minPriceKobo <= 1000000000
+        && data.totalSold is number && data.totalSold >= 0 && data.totalSold <= data.maxCapacity
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTicketType(data, eventId, ticketTypeId) {
+      return data.keys().hasAll([
+          'id', 'eventId', 'organizerUid', 'name', 'description', 'priceKobo',
+          'currency', 'quantityAvailable', 'quantitySold', 'maxPerCustomer',
+          'isActive', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'eventId', 'organizerUid', 'name', 'description', 'priceKobo',
+          'currency', 'quantityAvailable', 'quantitySold', 'maxPerCustomer',
+          'isActive', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == ticketTypeId
+        && isValidId(data.eventId)
+        && data.eventId == eventId
+        && isValidId(data.organizerUid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.description is string && data.description.size() <= 400
+        && data.priceKobo is number && data.priceKobo >= 0 && data.priceKobo <= 1000000000
+        && data.currency == 'NGN'
+        && data.quantityAvailable is number && data.quantityAvailable >= 1 && data.quantityAvailable <= 1000000
+        && data.quantitySold is number && data.quantitySold >= 0 && data.quantitySold <= data.quantityAvailable
+        && data.maxPerCustomer is number && data.maxPerCustomer >= 1 && data.maxPerCustomer <= 50
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data, orderId) {
+      return data.keys().hasAll([
+          'id', 'customerUid', 'customerName', 'customerEmail', 'eventId', 'eventTitle',
+          'organizerUid', 'currency', 'subtotalKobo', 'platformFeeKobo', 'processingFeeKobo',
+          'totalKobo', 'ticketCount', 'status', 'paymentReference', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'customerUid', 'customerName', 'customerEmail', 'customerPhone', 'eventId', 'eventTitle',
+          'organizerUid', 'currency', 'subtotalKobo', 'platformFeeKobo', 'processingFeeKobo',
+          'totalKobo', 'ticketCount', 'status', 'paymentReference', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == orderId
+        && isValidId(data.customerUid)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && isValidEmail(data.customerEmail)
+        && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40))
+        && isValidId(data.eventId)
+        && data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 160
+        && isValidId(data.organizerUid)
+        && data.currency == 'NGN'
+        && data.subtotalKobo is number && data.subtotalKobo >= 0 && data.subtotalKobo <= 1000000000
+        && data.platformFeeKobo is number && data.platformFeeKobo >= 0 && data.platformFeeKobo <= 200000000
+        && data.processingFeeKobo is number && data.processingFeeKobo >= 0 && data.processingFeeKobo <= 10000000
+        && data.totalKobo == data.subtotalKobo + data.platformFeeKobo + data.processingFeeKobo
+        && data.ticketCount is number && data.ticketCount >= 1 && data.ticketCount <= 50
+        && data.status in ['PENDING', 'PAID', 'CANCELLED', 'REFUNDED', 'EXPIRED']
+        && data.paymentReference is string && data.paymentReference.size() >= 4 && data.paymentReference.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTicket(data, ticketId) {
+      return data.keys().hasAll([
+          'id', 'ticketNumber', 'orderId', 'eventId', 'organizerUid', 'eventTitle',
+          'eventDate', 'eventVenue', 'ticketTypeId', 'ticketTypeName', 'customerUid',
+          'customerName', 'customerEmail', 'qrCodeHash', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ticketNumber', 'orderId', 'eventId', 'organizerUid', 'eventTitle',
+          'eventDate', 'eventVenue', 'ticketTypeId', 'ticketTypeName', 'customerUid',
+          'customerName', 'customerEmail', 'qrCodeHash', 'status', 'scannedAt', 'scannedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == ticketId
+        && data.ticketNumber is string && data.ticketNumber.size() >= 5 && data.ticketNumber.size() <= 64 && data.ticketNumber.matches('^[A-Z0-9\\-]+$')
+        && isValidId(data.orderId)
+        && isValidId(data.eventId)
+        && isValidId(data.organizerUid)
+        && data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 160
+        && data.eventDate is string && data.eventDate.size() >= 4 && data.eventDate.size() <= 64
+        && data.eventVenue is string && data.eventVenue.size() >= 1 && data.eventVenue.size() <= 180
+        && isValidId(data.ticketTypeId)
+        && data.ticketTypeName is string && data.ticketTypeName.size() >= 1 && data.ticketTypeName.size() <= 100
+        && isValidId(data.customerUid)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && isValidEmail(data.customerEmail)
+        && data.qrCodeHash is string && data.qrCodeHash.size() >= 16 && data.qrCodeHash.size() <= 128
+        && data.status in ['VALID', 'USED', 'CANCELLED', 'REFUNDED']
+        && (!('scannedAt' in data) || (data.scannedAt is string && data.scannedAt.size() <= 64))
+        && (!('scannedBy' in data) || (data.scannedBy is string && data.scannedBy.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll(['id', 'actorUid', 'action', 'entityType', 'entityId', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorUid', 'actorEmail', 'action', 'entityType', 'entityId', 'summary', 'createdAt'])
+        && isValidId(data.id)
+        && data.id == logId
+        && isValidId(data.actorUid)
+        && (!('actorEmail' in data) || isValidEmail(data.actorEmail))
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
+        && data.entityType is string && data.entityType.size() >= 2 && data.entityType.size() <= 60
+        && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128
+        && data.summary is string && data.summary.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    // --- /users/{userId} (PII strictly isolated to owner or admin) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().role in ['CUSTOMER', 'ORGANIZER']
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // --- /organizer_profiles/{userId} (Public brand profile, no PII) ---
+    match /organizer_profiles/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if true;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidOrganizerProfile(incoming(), userId)
+        && incoming().isVerified == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidOrganizerProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().isVerified == existing().isVerified
+            && incoming().diff(existing()).affectedKeys().hasOnly(['organizationName', 'bio', 'website', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // --- /events/{eventId} ---
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && (
+        existing().status == 'PUBLISHED'
+        || (isSignedIn() && existing().organizerUid == request.auth.uid)
+        || isAdmin()
+      );
+
+      allow list: if existing().status == 'PUBLISHED'
+        || (isSignedIn() && existing().organizerUid == request.auth.uid)
+        || isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(eventId)
+        && isValidEvent(incoming(), eventId)
+        && incoming().organizerUid == request.auth.uid
+        && incoming().totalSold == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(eventId)
+        && isValidEvent(incoming(), eventId)
+        && incoming().id == existing().id
+        && incoming().organizerUid == existing().organizerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().organizerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'slug', 'description', 'coverImage', 'venue', 'city',
+              'country', 'category', 'startDate', 'endDate', 'status',
+              'maxCapacity', 'minPriceKobo', 'organizerName', 'updatedAt'
+            ])
+          )
+          || (
+            // Verified buyer incrementing totalSold during atomic checkout
+            existing().status == 'PUBLISHED'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['totalSold', 'updatedAt'])
+            && incoming().totalSold > existing().totalSold
+            && incoming().totalSold <= existing().maxCapacity
+          )
+        );
+
+      allow delete: if isValidId(eventId) && (
+        isAdmin()
+        || (isVerified() && existing().organizerUid == request.auth.uid && existing().totalSold == 0)
+      );
+
+      // --- /events/{eventId}/ticketTypes/{ticketTypeId} ---
+      match /ticketTypes/{ticketTypeId} {
+        allow get: if isValidId(eventId) && isValidId(ticketTypeId) && (
+          get(/databases/$(database)/documents/events/$(eventId)).data.status == 'PUBLISHED'
+          || (isSignedIn() && get(/databases/$(database)/documents/events/$(eventId)).data.organizerUid == request.auth.uid)
+          || isAdmin()
+        );
+
+        allow list: if isValidId(eventId) && (
+          get(/databases/$(database)/documents/events/$(eventId)).data.status == 'PUBLISHED'
+          || (isSignedIn() && existing().organizerUid == request.auth.uid)
+          || isAdmin()
+        );
+
+        allow create: if isVerified()
+          && isValidId(eventId)
+          && isValidId(ticketTypeId)
+          && isValidTicketType(incoming(), eventId, ticketTypeId)
+          && incoming().quantitySold == 0
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/events/$(eventId))
+          && (
+            isAdmin()
+            || (
+              incoming().organizerUid == request.auth.uid
+              && getAfter(/databases/$(database)/documents/events/$(eventId)).data.organizerUid == request.auth.uid
+            )
+          );
+
+        allow update: if isVerified()
+          && isValidId(eventId)
+          && isValidId(ticketTypeId)
+          && isValidTicketType(incoming(), eventId, ticketTypeId)
+          && incoming().id == existing().id
+          && incoming().eventId == existing().eventId
+          && incoming().organizerUid == existing().organizerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              existing().organizerUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'description', 'priceKobo', 'quantityAvailable',
+                'maxPerCustomer', 'isActive', 'updatedAt'
+              ])
+            )
+            || (
+              // Verified buyer incrementing quantitySold during atomic checkout
+              existing().isActive == true
+              && get(/databases/$(database)/documents/events/$(eventId)).data.status == 'PUBLISHED'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['quantitySold', 'updatedAt'])
+              && incoming().quantitySold > existing().quantitySold
+              && incoming().quantitySold <= existing().quantitySold + existing().maxPerCustomer
+              && incoming().quantitySold <= existing().quantityAvailable
+            )
+          );
+
+        allow delete: if isValidId(eventId) && isValidId(ticketTypeId) && (
+          isAdmin()
+          || (isVerified() && existing().organizerUid == request.auth.uid && existing().quantitySold == 0)
+        );
+      }
+    }
+
+    // --- /orders/{orderId} (Customer, event organizer, or admin only) ---
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (
+        existing().customerUid == request.auth.uid
+        || existing().organizerUid == request.auth.uid
+        || isAdmin()
+      );
+
+      allow list: if isSignedIn() && (
+        existing().customerUid == request.auth.uid
+        || existing().organizerUid == request.auth.uid
+        || isAdmin()
+      );
+
+      allow create: if isVerified()
+        && isValidId(orderId)
+        && isValidOrder(incoming(), orderId)
+        && incoming().customerUid == request.auth.uid
+        && incoming().customerEmail == request.auth.token.email
+        && (incoming().status == 'PENDING' || incoming().totalKobo == 0)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/events/$(incoming().eventId))
+        && get(/databases/$(database)/documents/events/$(incoming().eventId)).data.status == 'PUBLISHED'
+        && get(/databases/$(database)/documents/events/$(incoming().eventId)).data.organizerUid == incoming().organizerUid;
+
+      allow update: if isVerified()
+        && isValidId(orderId)
+        && isValidOrder(incoming(), orderId)
+        && incoming().id == existing().id
+        && incoming().customerUid == existing().customerUid
+        && incoming().eventId == existing().eventId
+        && incoming().organizerUid == existing().organizerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().organizerUid == request.auth.uid
+            && existing().status == 'PAID'
+            && incoming().status == 'REFUNDED'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+          || (
+            existing().customerUid == request.auth.uid
+            && existing().status == 'PENDING'
+            && incoming().status in ['PAID', 'CANCELLED', 'EXPIRED']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // --- /tickets/{ticketId} (Holder, event organizer, or admin only) ---
+    match /tickets/{ticketId} {
+      allow get: if isValidId(ticketId) && isSignedIn() && (
+        existing().customerUid == request.auth.uid
+        || existing().organizerUid == request.auth.uid
+        || isAdmin()
+      );
+
+      allow list: if isSignedIn() && (
+        existing().customerUid == request.auth.uid
+        || existing().organizerUid == request.auth.uid
+        || isAdmin()
+      );
+
+      allow create: if isVerified()
+        && isValidId(ticketId)
+        && isValidTicket(incoming(), ticketId)
+        && incoming().customerUid == request.auth.uid
+        && incoming().customerEmail == request.auth.token.email
+        && incoming().status == 'VALID'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/events/$(incoming().eventId))
+        && get(/databases/$(database)/documents/events/$(incoming().eventId)).data.organizerUid == incoming().organizerUid
+        && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+        && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.eventId == incoming().eventId;
+
+      allow update: if isVerified()
+        && isValidId(ticketId)
+        && isValidTicket(incoming(), ticketId)
+        && incoming().id == existing().id
+        && incoming().orderId == existing().orderId
+        && incoming().eventId == existing().eventId
+        && incoming().organizerUid == existing().organizerUid
+        && incoming().customerUid == existing().customerUid
+        && incoming().qrCodeHash == existing().qrCodeHash
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            // Terminal state lock: only VALID tickets can transition to USED or REFUNDED/CANCELLED
+            existing().organizerUid == request.auth.uid
+            && existing().status == 'VALID'
+            && incoming().status == 'USED'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'scannedAt', 'scannedBy', 'updatedAt'])
+          )
+          || (
+            existing().organizerUid == request.auth.uid
+            && existing().status == 'VALID'
+            && incoming().status in ['REFUNDED', 'CANCELLED']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // --- /audit_logs/{logId} (Append-only, admin readable) ---
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(logId)
+        && isValidAuditLog(incoming(), logId)
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // --- /admins/{userId} (Read own marker or admin; no client writes) ---
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // --- /meta/{docId} (One-time seed sentinel) ---
+    match /meta/{docId} {
+      allow get: if isValidId(docId) && docId == 'seed_v1';
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(docId)
+        && docId == 'seed_v1'
+        && incoming().keys().hasAll(['seededBy', 'seededAt'])
+        && incoming().keys().hasOnly(['seededBy', 'seededAt'])
+        && incoming().seededBy == request.auth.uid
+        && incoming().seededAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // --- /test/connection (Startup connectivity check) ---
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, create, update, delete: if false;
+    }
+  }
+}
