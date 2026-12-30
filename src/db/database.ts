@@ -55,6 +55,7 @@ class DatabaseEngine {
   private ticketLocks: Map<string, boolean> = new Map();
   private sqlite: any;
   private isRestoring = true;
+  private persistenceBatchDepth = 0;
 
   constructor() {
     const configuredPath = process.env.DATABASE_URL || 'file:./data/ticketwave.db';
@@ -128,7 +129,7 @@ class DatabaseEngine {
   }
 
   private persist() {
-    if (this.isRestoring) return;
+    if (this.isRestoring || this.persistenceBatchDepth > 0) return;
     const state = {
       users: [...this.users], userPasswords: [...this.userPasswords], organizers: [...this.organizers], events: [...this.events],
       ticketTypes: [...this.ticketTypes], orders: [...this.orders], orderItems: [...this.orderItems], tickets: [...this.tickets],
@@ -604,6 +605,43 @@ class DatabaseEngine {
       tt.quantity_sold += quantity;
       tt.updated_at = new Date().toISOString();
       this.ticketTypes.set(tt.id, tt);
+    }
+  }
+
+  /**
+   * Atomically records an issued ticket and consumes its reserved inventory.
+   * Both changes are stored in the same SQLite transaction.
+   */
+  public persistTicketAndFinalizeSale(ticket: Ticket): void {
+    if (this.tickets.has(ticket.id)) {
+      throw new Error(`Ticket ${ticket.id} already exists`);
+    }
+    const currentType = this.ticketTypes.get(ticket.ticket_type_id);
+    if (!currentType) {
+      throw new Error(`Ticket type ${ticket.ticket_type_id} not found`);
+    }
+
+    const previousType: TicketType = { ...currentType };
+    this.sqlite.exec('BEGIN IMMEDIATE');
+    this.persistenceBatchDepth += 1;
+    try {
+      const updatedType: TicketType = {
+        ...currentType,
+        quantity_reserved: Math.max(0, currentType.quantity_reserved - 1),
+        quantity_sold: currentType.quantity_sold + 1,
+        updated_at: new Date().toISOString(),
+      };
+      this.ticketTypes.set(ticket.ticket_type_id, updatedType);
+      this.tickets.set(ticket.id, ticket);
+      this.persist();
+      this.sqlite.exec('COMMIT');
+    } catch (error) {
+      try { this.sqlite.exec('ROLLBACK'); } catch { /* transaction may already be closed */ }
+      Map.prototype.delete.call(this.tickets, ticket.id);
+      Map.prototype.set.call(this.ticketTypes, ticket.ticket_type_id, previousType);
+      throw error;
+    } finally {
+      this.persistenceBatchDepth -= 1;
     }
   }
 
