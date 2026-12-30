@@ -612,6 +612,31 @@ class DatabaseEngine {
    * Atomically records an issued ticket and consumes its reserved inventory.
    * Both changes are stored in the same SQLite transaction.
    */
+  public persistEventWithTicketTypes(event: Event, ticketTypes: TicketType[]): void {
+    if (this.events.has(event.id) || ticketTypes.some((type) => this.ticketTypes.has(type.id))) {
+      throw new Error('Event or ticket type already exists');
+    }
+    if (ticketTypes.some((type) => type.event_id !== event.id)) {
+      throw new Error('Every ticket type must belong to the event being created');
+    }
+
+    this.sqlite.exec('BEGIN IMMEDIATE');
+    this.persistenceBatchDepth += 1;
+    try {
+      this.events.set(event.id, event);
+      for (const type of ticketTypes) this.ticketTypes.set(type.id, type);
+      this.persist(true);
+      this.sqlite.exec('COMMIT');
+    } catch (error) {
+      try { this.sqlite.exec('ROLLBACK'); } catch { /* transaction may already be closed */ }
+      Map.prototype.delete.call(this.events, event.id);
+      for (const type of ticketTypes) Map.prototype.delete.call(this.ticketTypes, type.id);
+      throw error;
+    } finally {
+      this.persistenceBatchDepth -= 1;
+    }
+  }
+
   public persistTicketAndFinalizeSale(ticket: Ticket): void {
     if (this.tickets.has(ticket.id)) {
       throw new Error(`Ticket ${ticket.id} already exists`);
