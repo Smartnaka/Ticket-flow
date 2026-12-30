@@ -97,6 +97,40 @@ export class WebhookService {
           return { statusCode: 200, response: { status: 'already_paid', order_id: order.id } };
         }
 
+        if (order.status !== 'PENDING') {
+          // Do not silently fulfill cancelled/expired/refunded orders where inventory was already released.
+          webhookRecord.processing_status = 'PROCESSED';
+          webhookRecord.processed_at = new Date().toISOString();
+          webhookRecord.error_message = `Late payment received for order in status ${order.status}`;
+          db.webhookEvents.set(providerEventId, webhookRecord);
+
+          db.addAuditLog({
+            actor_id: 'WEBHOOK',
+            actor_role: 'SYSTEM',
+            action: 'WEBHOOK_LATE_PAYMENT_REVIEW',
+            entity_type: 'ORDER',
+            entity_id: order.id,
+            details_json: JSON.stringify({ reference, providerEventId, currentStatus: order.status }),
+          });
+
+          return {
+            statusCode: 200,
+            response: { status: 'manual_review_required', order_id: order.id, order_status: order.status },
+          };
+        }
+
+        // Verify payment amount when provided by the gateway payload
+        const reportedAmount = Number(payload.data?.amount ?? payload.amount);
+        if (Number.isFinite(reportedAmount) && reportedAmount > 0) {
+          const reportedKobo =
+            providerName.toLowerCase() === 'flutterwave'
+              ? Math.round(reportedAmount * 100)
+              : Math.round(reportedAmount);
+          if (reportedKobo < order.total_kobo) {
+            throw new Error(`Underpayment detected: expected ${order.total_kobo} kobo, received ${reportedKobo} kobo`);
+          }
+        }
+
         // Fulfill Order
         order.status = 'PAID';
         order.updated_at = new Date().toISOString();
@@ -114,14 +148,18 @@ export class WebhookService {
         // Generate Tickets
         const tickets = await TicketService.generateTicketsForOrder(order.id);
 
-        // Send Email Notification
-        await EmailService.sendTicketConfirmationEmail(order.customer_email, {
-          orderId: order.id,
-          customerName: order.customer_name,
-          eventTitle: order.event_title || 'Event',
-          ticketCount: tickets.length,
-          totalAmountFormatted: `₦${(order.total_kobo / 100).toLocaleString()}`,
-        });
+        // Send Email Notification (non-fatal)
+        try {
+          await EmailService.sendTicketConfirmationEmail(order.customer_email, {
+            orderId: order.id,
+            customerName: order.customer_name,
+            eventTitle: order.event_title || 'Event',
+            ticketCount: tickets.length,
+            totalAmountFormatted: `₦${(order.total_kobo / 100).toLocaleString()}`,
+          });
+        } catch (emailErr) {
+          console.error('Webhook confirmation email failed:', emailErr);
+        }
 
         webhookRecord.processing_status = 'PROCESSED';
         webhookRecord.processed_at = new Date().toISOString();
@@ -139,11 +177,20 @@ export class WebhookService {
         return { statusCode: 200, response: { status: 'success', order_id: order.id, tickets_generated: tickets.length } };
       } else if (isFailedEvent) {
         const reference = payload.data?.reference || payload.reference || payload.data?.custom_reference;
-        const order = db.getOrderByReference(reference);
-        if (order) {
+        const order = reference ? db.getOrderByReference(reference) : undefined;
+        // Only cancel and release inventory if the order is still PENDING
+        if (order && order.status === 'PENDING') {
           order.status = 'CANCELLED';
           order.updated_at = new Date().toISOString();
           db.orders.set(order.id, order);
+
+          for (const p of db.payments.values()) {
+            if (p.order_id === order.id || p.provider_reference === reference) {
+              p.status = 'FAILED';
+              p.updated_at = new Date().toISOString();
+              db.payments.set(p.id, p);
+            }
+          }
 
           // Release inventory
           const items = db.orderItems.get(order.id) || [];
@@ -151,11 +198,15 @@ export class WebhookService {
             db.releaseTicketReservation(item.ticket_type_id, item.quantity);
           }
 
-          await EmailService.sendPaymentFailedEmail(order.customer_email, {
-            orderId: order.id,
-            customerName: order.customer_name,
-            reason: payload.data?.gateway_response || 'Payment declined by bank',
-          });
+          try {
+            await EmailService.sendPaymentFailedEmail(order.customer_email, {
+              orderId: order.id,
+              customerName: order.customer_name,
+              reason: payload.data?.gateway_response || 'Payment declined by bank',
+            });
+          } catch (emailErr) {
+            console.error('Webhook failure email failed:', emailErr);
+          }
         }
 
         webhookRecord.processing_status = 'PROCESSED';

@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 // node:sqlite is shipped with the supported Node 22 runtime.  Its type
 // declarations are not present in all @types/node releases yet.
@@ -60,9 +61,8 @@ class DatabaseEngine {
     if (!configuredPath.startsWith('file:')) {
       throw new Error('This deployment uses SQLite. DATABASE_URL must be a file: URL. Use a persistent mounted volume in production.');
     }
-    const databasePath = path.resolve(process.cwd(), configuredPath.slice('file:'.length));
-    fs.mkdirSync(path.dirname(databasePath), { recursive: true });
-    this.sqlite = new DatabaseSync(databasePath);
+    const rawFilePath = configuredPath.slice('file:'.length);
+    this.sqlite = this.openWritableDatabase(rawFilePath);
     this.sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; CREATE TABLE IF NOT EXISTS application_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updated_at TEXT NOT NULL);');
     const persist = () => this.persist();
     this.users = new PersistentMap(persist);
@@ -78,6 +78,41 @@ class DatabaseEngine {
     this.webhookEvents = new PersistentMap(persist);
     this.restore();
     this.isRestoring = false;
+  }
+
+  private openWritableDatabase(rawFilePath: string) {
+    const candidates: string[] = [path.resolve(process.cwd(), rawFilePath)];
+
+    const entryScript = process.argv[1];
+    if (entryScript && !path.isAbsolute(rawFilePath)) {
+      const entryDir = path.dirname(path.resolve(entryScript));
+      const projectRoot = path.basename(entryDir) === 'dist' ? path.dirname(entryDir) : entryDir;
+      const projectCandidate = path.resolve(projectRoot, rawFilePath);
+      if (!candidates.includes(projectCandidate)) {
+        candidates.push(projectCandidate);
+      }
+    }
+
+    const tmpCandidate = path.join(os.tmpdir(), 'ticketwave', path.basename(rawFilePath) || 'ticketwave.db');
+    if (!candidates.includes(tmpCandidate)) {
+      candidates.push(tmpCandidate);
+    }
+
+    let lastError: unknown;
+    for (const candidate of candidates) {
+      try {
+        fs.mkdirSync(path.dirname(candidate), { recursive: true });
+        return new DatabaseSync(candidate);
+      } catch (err: any) {
+        const code = err?.code;
+        if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+          lastError = err;
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastError;
   }
 
   private restore() {

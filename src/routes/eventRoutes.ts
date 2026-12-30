@@ -1,6 +1,6 @@
 import { Request, Response, Router } from 'express';
 import { db } from '../db/database';
-import { AuthService } from '../services/auth';
+import { resolveRequestUser } from '../middleware/appAuth';
 import { Event, TicketType } from '../types';
 
 const router = Router();
@@ -35,8 +35,42 @@ router.get('/', (req: Request, res: Response) => {
   res.json(enriched);
 });
 
+const VALID_EVENT_STATUSES = ['DRAFT', 'PUBLISHED', 'CANCELLED', 'COMPLETED'] as const;
+
+function enrichEventForOrganizer(event: Event) {
+  const ttypes = Array.from(db.ticketTypes.values()).filter((tt) => tt.event_id === event.id);
+  const sold_count = ttypes.reduce((sum, tt) => sum + tt.quantity_sold, 0);
+  const reserved_count = ttypes.reduce((sum, tt) => sum + tt.quantity_reserved, 0);
+  const order_count = Array.from(db.orders.values()).filter(
+    (o) => o.event_id === event.id && (o.status === 'PAID' || o.status === 'PENDING' || o.status === 'REFUNDED')
+  ).length;
+  const revenue_kobo = Array.from(db.orders.values())
+    .filter((o) => o.event_id === event.id && o.status === 'PAID')
+    .reduce((sum, o) => sum + o.subtotal_kobo, 0);
+
+  return { ...event, ticket_types: ttypes, sold_count, reserved_count, order_count, revenue_kobo };
+}
+
+// GET /api/events/mine/list (Organizer's own events, or all events for Admin)
+router.get('/mine/list', async (req: Request, res: Response) => {
+  const user = await resolveRequestUser(req);
+  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  if (user.role !== 'ORGANIZER' && user.role !== 'ADMIN') {
+    return res.status(403).json({ error: 'Organizer permission required' });
+  }
+
+  const organizerProfile = Array.from(db.organizers.values()).find((o) => o.user_id === user.id);
+  const eventsList = Array.from(db.events.values()).filter((evt) => {
+    if (user.role === 'ADMIN') return true;
+    return evt.organizer_id === organizerProfile?.id || evt.organizer_id === `org_${user.id}`;
+  });
+
+  eventsList.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  res.json(eventsList.map(enrichEventForOrganizer));
+});
+
 // GET /api/events/:slug
-router.get('/:slug', (req: Request, res: Response) => {
+router.get('/:slug', async (req: Request, res: Response) => {
   const { slug } = req.params;
   let event = db.getEventBySlug(slug);
   if (!event) {
@@ -47,8 +81,17 @@ router.get('/:slug', (req: Request, res: Response) => {
     return res.status(404).json({ error: 'Event not found' });
   }
 
-  const ttypes = Array.from(db.ticketTypes.values()).filter((tt) => tt.event_id === event!.id && tt.is_active);
+  if (!event.is_published || event.status !== 'PUBLISHED') {
+    const user = await resolveRequestUser(req);
+    const organizer = Array.from(db.organizers.values()).find((o) => o.user_id === user?.id);
+    const isOwnerOrAdmin =
+      user && (user.role === 'ADMIN' || event.organizer_id === organizer?.id || event.organizer_id === `org_${user.id}`);
+    if (!isOwnerOrAdmin) {
+      return res.status(404).json({ error: 'Event not found' });
+    }
+  }
 
+  const ttypes = Array.from(db.ticketTypes.values()).filter((tt) => tt.event_id === event!.id && tt.is_active);
   const organizerProfile = Array.from(db.organizers.values()).find((o) => o.id === event!.organizer_id);
 
   res.json({
@@ -59,11 +102,10 @@ router.get('/:slug', (req: Request, res: Response) => {
 });
 
 // POST /api/events (Organizer creates event)
-router.post('/', (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader) return res.status(401).json({ error: 'Unauthorized' });
-  const user = AuthService.getUserFromToken(authHeader.replace('Bearer ', ''));
-  if (!user || (user.role !== 'ORGANIZER' && user.role !== 'ADMIN')) {
+router.post('/', async (req: Request, res: Response) => {
+  const user = await resolveRequestUser(req);
+  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  if (user.role !== 'ORGANIZER' && user.role !== 'ADMIN') {
     return res.status(403).json({ error: 'Organizer permission required' });
   }
 
@@ -177,20 +219,104 @@ router.post('/', (req: Request, res: Response) => {
   res.status(201).json({ ...newEvent, ticket_types: createdTicketTypes });
 });
 
+// GET /api/events/:id/attendees (Owner or Admin only)
+router.get('/:id/attendees', async (req: Request, res: Response) => {
+  const user = await resolveRequestUser(req);
+  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+
+  const event = db.getEventById(req.params.id);
+  if (!event) return res.status(404).json({ error: 'Event not found' });
+
+  const organizer = Array.from(db.organizers.values()).find((o) => o.user_id === user.id);
+  if (user.role !== 'ADMIN' && event.organizer_id !== organizer?.id && event.organizer_id !== `org_${user.id}`) {
+    return res.status(403).json({ error: 'You do not own this event' });
+  }
+
+  const attendees = Array.from(db.tickets.values())
+    .filter((t) => t.event_id === event.id)
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    .map((t) => {
+      const order = db.orders.get(t.order_id);
+      return {
+        id: t.id,
+        order_id: t.order_id,
+        ticket_number: t.ticket_number,
+        ticket_type_name: t.ticket_type_name,
+        attendee_name: t.customer_name,
+        attendee_email: t.customer_email,
+        status: t.status,
+        order_status: order?.status || 'UNKNOWN',
+        checked_in_at: t.scanned_at || null,
+        created_at: t.created_at,
+      };
+    });
+
+  res.json(attendees);
+});
+
 // PATCH /api/events/:id (Update Event)
-router.patch('/:id', (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader) return res.status(401).json({ error: 'Unauthorized' });
-  const user = AuthService.getUserFromToken(authHeader.replace('Bearer ', ''));
+router.patch('/:id', async (req: Request, res: Response) => {
+  const user = await resolveRequestUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   const event = db.getEventById(req.params.id);
   if (!event) return res.status(404).json({ error: 'Event not found' });
   const organizer = Array.from(db.organizers.values()).find((profile) => profile.user_id === user.id);
-  if (user.role !== 'ADMIN' && event.organizer_id !== organizer?.id) return res.status(403).json({ error: 'You do not own this event' });
+  if (user.role !== 'ADMIN' && event.organizer_id !== organizer?.id && event.organizer_id !== `org_${user.id}`) {
+    return res.status(403).json({ error: 'You do not own this event' });
+  }
 
-  const allowedFields = ['title', 'description', 'cover_image', 'location', 'venue', 'city', 'country', 'category', 'start_date', 'end_date', 'status', 'is_published', 'ticket_sales_start', 'ticket_sales_end', 'max_capacity'];
-  const updates = Object.fromEntries(Object.entries(req.body).filter(([key]) => allowedFields.includes(key)));
+  const allowedFields = [
+    'title',
+    'description',
+    'cover_image',
+    'location',
+    'venue',
+    'city',
+    'country',
+    'category',
+    'start_date',
+    'end_date',
+    'status',
+    'is_published',
+    'ticket_sales_start',
+    'ticket_sales_end',
+    'max_capacity',
+  ];
+  const updates: Record<string, any> = Object.fromEntries(
+    Object.entries(req.body || {}).filter(([key]) => allowedFields.includes(key))
+  );
+
+  if (updates.status !== undefined) {
+    if (!VALID_EVENT_STATUSES.includes(updates.status)) {
+      return res.status(400).json({ error: `Invalid status. Must be one of: ${VALID_EVENT_STATUSES.join(', ')}` });
+    }
+    updates.is_published = updates.status === 'PUBLISHED';
+  } else if (updates.is_published !== undefined) {
+    updates.is_published = Boolean(updates.is_published);
+    updates.status = updates.is_published ? 'PUBLISHED' : 'DRAFT';
+  }
+
+  const nextStart = updates.start_date ?? event.start_date;
+  const nextEnd = updates.end_date ?? event.end_date;
+  if (updates.start_date !== undefined || updates.end_date !== undefined) {
+    if (Number.isNaN(Date.parse(nextStart)) || Number.isNaN(Date.parse(nextEnd)) || new Date(nextEnd) <= new Date(nextStart)) {
+      return res.status(400).json({ error: 'Event dates must be valid and end_date must be after start_date' });
+    }
+  }
+
+  if (updates.max_capacity !== undefined) {
+    const cap = Number(updates.max_capacity);
+    if (!Number.isInteger(cap) || cap < 1) {
+      return res.status(400).json({ error: 'max_capacity must be a positive whole number' });
+    }
+    updates.max_capacity = cap;
+  }
+
+  if (updates.title !== undefined && String(updates.title).trim().length < 2) {
+    return res.status(400).json({ error: 'Event title must be at least 2 characters' });
+  }
+
   Object.assign(event, updates, { updated_at: new Date().toISOString() });
   db.events.set(event.id, event);
 
@@ -203,7 +329,50 @@ router.patch('/:id', (req: Request, res: Response) => {
     details_json: JSON.stringify(updates),
   });
 
-  res.json(event);
+  res.json(enrichEventForOrganizer(event));
+});
+
+// DELETE /api/events/:id (Only allowed when zero tickets are sold or reserved)
+router.delete('/:id', async (req: Request, res: Response) => {
+  const user = await resolveRequestUser(req);
+  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+
+  const event = db.getEventById(req.params.id);
+  if (!event) return res.status(404).json({ error: 'Event not found' });
+
+  const organizer = Array.from(db.organizers.values()).find((o) => o.user_id === user.id);
+  if (user.role !== 'ADMIN' && event.organizer_id !== organizer?.id && event.organizer_id !== `org_${user.id}`) {
+    return res.status(403).json({ error: 'You do not own this event' });
+  }
+
+  const eventTicketTypes = Array.from(db.ticketTypes.values()).filter((tt) => tt.event_id === event.id);
+  const soldCount = eventTicketTypes.reduce((sum, tt) => sum + tt.quantity_sold, 0);
+  const reservedCount = eventTicketTypes.reduce((sum, tt) => sum + tt.quantity_reserved, 0);
+  const activeOrders = Array.from(db.orders.values()).filter(
+    (o) => o.event_id === event.id && (o.status === 'PAID' || o.status === 'PENDING' || o.status === 'REFUNDED')
+  );
+
+  if (soldCount > 0 || reservedCount > 0 || activeOrders.length > 0) {
+    return res.status(409).json({
+      error: 'Cannot delete an event with sold tickets or active reservations. Set its status to Cancelled or Draft instead.',
+    });
+  }
+
+  for (const tt of eventTicketTypes) {
+    db.ticketTypes.delete(tt.id);
+  }
+  db.events.delete(event.id);
+
+  db.addAuditLog({
+    actor_id: user.id,
+    actor_role: user.role,
+    action: 'EVENT_DELETED',
+    entity_type: 'EVENT',
+    entity_id: event.id,
+    details_json: JSON.stringify({ title: event.title }),
+  });
+
+  res.json({ deleted: true, id: event.id });
 });
 
 export default router;

@@ -20,6 +20,7 @@ export interface User {
   name: string;
   phone?: string;
   role: UserRole;
+  is_verified?: boolean;
   is_suspended?: boolean;
   created_at: string;
   updated_at: string;

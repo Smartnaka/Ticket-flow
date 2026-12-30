@@ -8,10 +8,22 @@ const ADMIN_EMAIL = 'adeotiisrael2022@gmail.com';
 
 let adminInitialized = false;
 
+function findFirebaseConfigPath(): string {
+  const candidates = [
+    path.join(process.cwd(), 'firebase-applet-config.json'),
+  ];
+  if (process.argv[1]) {
+    const entryDir = path.dirname(path.resolve(process.argv[1]));
+    candidates.push(path.join(entryDir, 'firebase-applet-config.json'));
+    candidates.push(path.join(path.resolve(entryDir, '..'), 'firebase-applet-config.json'));
+  }
+  return candidates.find((p) => fs.existsSync(p)) || candidates[0];
+}
+
 function ensureAdminInit() {
   if (adminInitialized) return;
   try {
-    const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
+    const configPath = findFirebaseConfigPath();
     const raw = fs.readFileSync(configPath, 'utf-8');
     const firebaseConfig = JSON.parse(raw);
     if (!getApps().length) {

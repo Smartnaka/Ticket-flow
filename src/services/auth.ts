@@ -1,12 +1,24 @@
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { db } from '../db/database';
 import { User, UserRole } from '../types';
 
+let devFallbackSecret: string | null = null;
+
 function jwtSecret(): string {
-  const secret = process.env.JWT_SECRET;
-  if (!secret) throw new Error('JWT_SECRET is not configured.');
-  return secret;
+  const secret = process.env.JWT_SECRET?.trim();
+  if (secret) return secret;
+
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('JWT_SECRET is not configured.');
+  }
+
+  if (!devFallbackSecret) {
+    devFallbackSecret = crypto.randomBytes(32).toString('hex');
+    console.warn('[auth] JWT_SECRET not set; using ephemeral development secret for this process.');
+  }
+  return devFallbackSecret;
 }
 
 export interface AuthTokenPayload {

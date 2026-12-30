@@ -1,5 +1,7 @@
 import { Request, Response, Router } from 'express';
 import { db } from '../db/database';
+import { ensureSqliteOrganizerProfile, resolveRequestUser, syncFirebaseUserToDb } from '../middleware/appAuth';
+import { verifyFirebaseBearer } from '../middleware/firebaseAuth';
 import { AuthService } from '../services/auth';
 import { EmailService } from '../services/email';
 import {
@@ -203,21 +205,71 @@ router.post('/reset-password', (req: Request, res: Response) => {
   res.json({ message: 'Password has been successfully reset. You may now log in.' });
 });
 
-// GET /api/auth/me
-router.get('/me', (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+// POST /api/auth/firebase-sync (Verifies Firebase Google ID token & syncs user into SQLite)
+router.post('/firebase-sync', async (req: Request, res: Response) => {
+  const firebaseUser = await verifyFirebaseBearer(req);
+  if (!firebaseUser) {
+    return res.status(401).json({ error: 'Valid Google sign-in token required.' });
+  }
+
+  const preferredRole = req.body?.preferred_role === 'ORGANIZER' ? 'ORGANIZER' : 'CUSTOMER';
+  const user = syncFirebaseUserToDb(firebaseUser, preferredRole);
+
+  if (user.is_suspended) {
+    return res.status(403).json({ error: 'Your account has been suspended. Please contact platform admin.' });
+  }
+
+  const organizerProfile =
+    user.role === 'ORGANIZER' || user.role === 'ADMIN'
+      ? Array.from(db.organizers.values()).find((o) => o.user_id === user.id)
+      : undefined;
+
+  res.json({ user, organizerProfile });
+});
+
+// PATCH /api/auth/role (Allows a signed-in non-admin user to switch between CUSTOMER and ORGANIZER)
+router.patch('/role', async (req: Request, res: Response) => {
+  const user = await resolveRequestUser(req);
+  if (!user) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
 
-  const token = authHeader.split(' ')[1];
-  const user = AuthService.getUserFromToken(token);
+  const nextRole = req.body?.role;
+  if (nextRole !== 'CUSTOMER' && nextRole !== 'ORGANIZER') {
+    return res.status(400).json({ error: 'Role must be CUSTOMER or ORGANIZER.' });
+  }
+
+  if (user.role === 'ADMIN') {
+    return res.json({ user, organizerProfile: ensureSqliteOrganizerProfile(user) });
+  }
+
+  user.role = nextRole;
+  user.updated_at = new Date().toISOString();
+  db.users.set(user.id, user);
+
+  const organizerProfile = nextRole === 'ORGANIZER' ? ensureSqliteOrganizerProfile(user) : undefined;
+
+  db.addAuditLog({
+    actor_id: user.id,
+    actor_role: user.role,
+    action: 'USER_ROLE_UPDATED',
+    entity_type: 'USER',
+    entity_id: user.id,
+    details_json: JSON.stringify({ role: nextRole }),
+  });
+
+  res.json({ user, organizerProfile });
+});
+
+// GET /api/auth/me (Accepts Firebase Google ID token or legacy session JWT)
+router.get('/me', async (req: Request, res: Response) => {
+  const user = await resolveRequestUser(req);
   if (!user) {
     return res.status(401).json({ error: 'Invalid or expired token.' });
   }
 
   let organizerProfile = undefined;
-  if (user.role === 'ORGANIZER') {
+  if (user.role === 'ORGANIZER' || user.role === 'ADMIN') {
     for (const org of db.organizers.values()) {
       if (org.user_id === user.id) {
         organizerProfile = org;

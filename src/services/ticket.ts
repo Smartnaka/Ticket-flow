@@ -4,24 +4,40 @@ import { db } from '../db/database';
 import { Ticket } from '../types';
 
 export class TicketService {
+  // Per-order async lock prevents duplicate ticket generation across concurrent webhook/verify calls
+  private static orderGenerationLocks = new Map<string, Promise<Ticket[]>>();
+
   /**
    * Generates tickets for a paid order and renders QR codes
    */
   public static async generateTicketsForOrder(orderId: string): Promise<Ticket[]> {
-    return db.runInTransaction(async () => {
-      const order = db.getOrderById(orderId);
-      if (!order) throw new Error(`Order ${orderId} not found`);
+    const existingPromise = this.orderGenerationLocks.get(orderId);
+    if (existingPromise) {
+      return existingPromise;
+    }
 
-      const existingTickets = Array.from(db.tickets.values()).filter((t) => t.order_id === orderId);
-      if (existingTickets.length > 0) {
-        return existingTickets; // Idempotent ticket generation
-      }
+    const generationPromise = this.executeTicketGeneration(orderId).finally(() => {
+      this.orderGenerationLocks.delete(orderId);
+    });
 
-      const items = db.orderItems.get(orderId) || [];
-      const event = db.getEventById(order.event_id);
-      if (!event) throw new Error(`Event ${order.event_id} not found`);
+    this.orderGenerationLocks.set(orderId, generationPromise);
+    return generationPromise;
+  }
 
-      const generatedTickets: Ticket[] = [];
+  private static async executeTicketGeneration(orderId: string): Promise<Ticket[]> {
+    const order = db.getOrderById(orderId);
+    if (!order) throw new Error(`Order ${orderId} not found`);
+
+    const existingTickets = Array.from(db.tickets.values()).filter((t) => t.order_id === orderId);
+    if (existingTickets.length > 0) {
+      return existingTickets; // Idempotent ticket generation
+    }
+
+    const items = db.orderItems.get(orderId) || [];
+    const event = db.getEventById(order.event_id);
+    if (!event) throw new Error(`Event ${order.event_id} not found`);
+
+    const generatedTickets: Ticket[] = [];
 
       for (const item of items) {
         for (let i = 0; i < item.quantity; i++) {
@@ -81,8 +97,7 @@ export class TicketService {
         details_json: JSON.stringify({ orderId, count: generatedTickets.length }),
       });
 
-      return generatedTickets;
-    });
+    return generatedTickets;
   }
 
   /**

@@ -1,6 +1,6 @@
 import { Request, Response, Router } from 'express';
 import { db } from '../db/database';
-import { AuthService } from '../services/auth';
+import { resolveRequestUser } from '../middleware/appAuth';
 import { EmailService } from '../services/email';
 import { getPaymentProvider } from '../services/payment/factory';
 import { Refund } from '../types';
@@ -9,21 +9,29 @@ const router = Router();
 
 // POST /api/refunds
 router.post('/', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader) return res.status(401).json({ error: 'Unauthorized' });
-
-  const user = AuthService.getUserFromToken(authHeader.replace('Bearer ', ''));
-  if (!user || (user.role !== 'ORGANIZER' && user.role !== 'ADMIN')) {
+  const user = await resolveRequestUser(req);
+  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  if (user.role !== 'ORGANIZER' && user.role !== 'ADMIN') {
     return res.status(403).json({ error: 'Permission denied' });
   }
 
   const { order_id, reason, amount_kobo } = req.body;
-  if (!order_id || !reason) {
+  if (!order_id || !reason || !String(reason).trim()) {
     return res.status(400).json({ error: 'order_id and reason are required' });
   }
 
-  const order = db.getOrderById(order_id);
+  const order = db.getOrderById(String(order_id));
   if (!order) return res.status(404).json({ error: 'Order not found' });
+
+  // Ensure non-admin organizers can only refund orders belonging to their own events
+  if (user.role !== 'ADMIN') {
+    const event = db.getEventById(order.event_id);
+    const organizer = Array.from(db.organizers.values()).find((o) => o.user_id === user.id);
+    const ownsEvent = event && (event.organizer_id === organizer?.id || event.organizer_id === `org_${user.id}`);
+    if (!ownsEvent) {
+      return res.status(403).json({ error: 'You do not have permission to refund orders for this event' });
+    }
+  }
 
   if (order.status !== 'PAID') {
     return res.status(400).json({ error: `Cannot refund order in ${order.status} state` });
@@ -81,12 +89,16 @@ router.post('/', async (req: Request, res: Response) => {
       }
     }
 
-    // Email notification
-    await EmailService.sendRefundInitiatedEmail(order.customer_email, {
-      orderId: order.id,
-      refundAmountFormatted: `₦${(refundAmountKobo / 100).toLocaleString()}`,
-      reason,
-    });
+    // Email notification (best-effort; do not fail refund if email delivery is down)
+    try {
+      await EmailService.sendRefundInitiatedEmail(order.customer_email, {
+        orderId: order.id,
+        refundAmountFormatted: `₦${(refundAmountKobo / 100).toLocaleString()}`,
+        reason: String(reason).trim(),
+      });
+    } catch (emailErr) {
+      console.error('Refund email notification failed:', emailErr);
+    }
 
     db.addAuditLog({
       actor_id: user.id,
@@ -103,10 +115,25 @@ router.post('/', async (req: Request, res: Response) => {
   }
 });
 
-// GET /api/refunds/:id
-router.get('/:id', (req: Request, res: Response) => {
+// GET /api/refunds/:id (Authenticated: customer, event owner, or admin only)
+router.get('/:id', async (req: Request, res: Response) => {
+  const user = await resolveRequestUser(req);
+  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+
   const ref = db.refunds.get(req.params.id);
   if (!ref) return res.status(404).json({ error: 'Refund record not found' });
+
+  const order = db.getOrderById(ref.order_id);
+  const event = order ? db.getEventById(order.event_id) : undefined;
+  const organizer = Array.from(db.organizers.values()).find((o) => o.user_id === user.id);
+
+  const isCustomer = order?.customer_id === user.id || (order && order.customer_email.toLowerCase() === user.email.toLowerCase());
+  const isEventOwner = event && (event.organizer_id === organizer?.id || event.organizer_id === `org_${user.id}`);
+
+  if (user.role !== 'ADMIN' && !isCustomer && !isEventOwner) {
+    return res.status(403).json({ error: 'Permission denied' });
+  }
+
   res.json(ref);
 });
 

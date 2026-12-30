@@ -1,13 +1,14 @@
 import { AlertTriangle, RefreshCw, X } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Order } from '../types';
 
 interface RefundModalProps {
   isOpen: boolean;
   onClose: () => void;
   order: Order | null;
-  token: string;
+  token: string | null;
   onSuccess: () => void;
+  onAuthExpired?: () => void;
 }
 
 export const RefundModal: React.FC<RefundModalProps> = ({
@@ -16,15 +17,36 @@ export const RefundModal: React.FC<RefundModalProps> = ({
   order,
   token,
   onSuccess,
+  onAuthExpired,
 }) => {
   const [reason, setReason] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    if (isOpen) {
+      setReason('');
+      setError('');
+    }
+  }, [isOpen, order?.id]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !loading) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, loading, onClose]);
+
   if (!isOpen || !order) return null;
 
   const handleRefundSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!token) {
+      setError('Please sign in to process a refund.');
+      return;
+    }
     setError('');
     setLoading(true);
 
@@ -37,36 +59,48 @@ export const RefundModal: React.FC<RefundModalProps> = ({
         },
         body: JSON.stringify({
           order_id: order.id,
-          reason,
+          reason: reason.trim(),
           amount_kobo: order.total_kobo,
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Refund execution failed');
+      if (res.status === 401) {
+        onAuthExpired?.();
+        throw new Error('Your session expired. Please sign in again.');
+      }
+
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || 'Refund execution failed');
 
       onSuccess();
       onClose();
     } catch (err: any) {
-      setError(err.message);
+      setError(err.message || 'Refund execution failed');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/45  p-4">
-      <div className="bg-white border border-zinc-100 rounded-xl w-full max-w-md p-6 shadow-sm space-y-6 relative">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !loading) onClose();
+      }}
+    >
+      <div className="relative w-full max-w-md space-y-6 rounded-xl border border-zinc-200 bg-white p-6 shadow-lg">
         <button
           onClick={onClose}
-          className="absolute top-4 right-4 text-zinc-600 hover:text-zinc-950 p-1 rounded-lg transition"
+          disabled={loading}
+          aria-label="Close refund dialog"
+          className="absolute right-4 top-4 rounded-lg p-1.5 text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-50"
         >
-          <X className="w-5 h-5" />
+          <X className="h-5 w-5" />
         </button>
 
-        <div className="space-y-1">
-          <div className="flex items-center space-x-2 text-orange-700 text-xs font-semibold uppercase tracking-wider">
-            <AlertTriangle className="w-4 h-4" />
+        <div className="space-y-1 pr-6">
+          <div className="flex items-center space-x-2 text-xs font-semibold uppercase tracking-wider text-amber-800">
+            <AlertTriangle className="h-4 w-4" />
             <span>Process Payment Refund</span>
           </div>
           <h2 className="text-xl font-bold text-zinc-950">Refund Order #{order.id}</h2>
@@ -76,19 +110,19 @@ export const RefundModal: React.FC<RefundModalProps> = ({
         </div>
 
         {error && (
-          <div className="p-3 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl text-xs">
+          <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-800">
             {error}
           </div>
         )}
 
-        <div className="p-4 bg-zinc-50 border border-zinc-100 rounded-lg space-y-2 text-xs">
+        <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-4 text-xs">
           <div className="flex justify-between text-zinc-600">
             <span>Payment Reference</span>
             <span className="font-mono text-zinc-950">{order.payment_reference}</span>
           </div>
           <div className="flex justify-between text-zinc-600">
             <span>Refund Amount</span>
-            <span className="font-bold text-teal-700 font-mono text-sm">
+            <span className="font-mono text-sm font-bold tabular-nums text-teal-800">
               ₦{(order.total_kobo / 100).toLocaleString()}
             </span>
           </div>
@@ -96,30 +130,28 @@ export const RefundModal: React.FC<RefundModalProps> = ({
 
         <form onSubmit={handleRefundSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-zinc-700 mb-1">
-              Reason for Refund
-            </label>
+            <label className="mb-1 block text-xs font-medium text-zinc-700">Reason for Refund</label>
             <textarea
               required
               rows={3}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="e.g. Event date changed / Customer request"
-              className="w-full bg-zinc-50 border border-zinc-100 rounded-xl px-3.5 py-2.5 text-sm text-zinc-950 focus:outline-none focus:border-teal-600 resize-none"
+              className="w-full resize-none rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-950 focus:border-teal-600 focus:bg-white focus:outline-none"
             />
           </div>
 
           <button
             type="submit"
-            disabled={loading}
-            className="w-full bg-orange-700 hover:bg-orange-600 text-white font-bold py-3 rounded-lg shadow-sm transition disabled:opacity-50 flex items-center justify-center space-x-2"
+            disabled={loading || !reason.trim()}
+            className="flex w-full items-center justify-center space-x-2 rounded-lg bg-amber-700 py-3 font-bold text-white shadow-sm transition hover:bg-amber-800 disabled:opacity-50"
           >
             {loading ? (
-              <span>Executing Provider Refund API...</span>
+              <span>Processing refund...</span>
             ) : (
               <>
-                <RefreshCw className="w-4 h-4" />
-                <span>Confirm & Process ₦{(order.total_kobo / 100).toLocaleString()} Refund</span>
+                <RefreshCw className="h-4 w-4" />
+                <span>Confirm ₦{(order.total_kobo / 100).toLocaleString()} Refund</span>
               </>
             )}
           </button>

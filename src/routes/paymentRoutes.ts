@@ -1,6 +1,7 @@
 import { Response, Router } from 'express';
 import { db } from '../db/database';
-import { AuthenticatedRequest, requireFirebaseAuth } from '../middleware/firebaseAuth';
+import { requireAppOrFirebaseAuth } from '../middleware/appAuth';
+import { AuthenticatedRequest } from '../middleware/firebaseAuth';
 import { EmailService } from '../services/email';
 import { getPaymentProvider } from '../services/payment/factory';
 import { TicketService } from '../services/ticket';
@@ -8,8 +9,46 @@ import { Payment } from '../types';
 
 const router = Router();
 
+const ALLOWED_PROVIDERS = new Set(['paystack', 'flutterwave', 'bachs', 'bachs.io']);
+
+function isTrustedCallbackUrl(candidate: unknown, appUrl: string): candidate is string {
+  if (typeof candidate !== 'string') return false;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const allowed = new URL(appUrl);
+    return parsed.origin === allowed.origin;
+  } catch {
+    return false;
+  }
+}
+
+function expireOrderIfStale(orderId: string): boolean {
+  const order = db.orders.get(orderId);
+  if (!order || order.status !== 'PENDING') return false;
+  if (new Date(order.expires_at).getTime() <= Date.now()) {
+    order.status = 'EXPIRED';
+    order.updated_at = new Date().toISOString();
+    db.orders.set(order.id, order);
+    const items = db.orderItems.get(order.id) || [];
+    for (const item of items) {
+      db.releaseTicketReservation(item.ticket_type_id, item.quantity);
+    }
+    db.addAuditLog({
+      actor_id: 'SYSTEM',
+      actor_role: 'SYSTEM',
+      action: 'ORDER_EXPIRED',
+      entity_type: 'ORDER',
+      entity_id: order.id,
+      details_json: JSON.stringify({ reference: order.payment_reference }),
+    });
+    return true;
+  }
+  return false;
+}
+
 // POST /api/payments/initialize (Order owner or Admin only)
-router.post('/initialize', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+router.post('/initialize', requireAppOrFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
   const user = req.verifiedUser!;
   const { order_id, provider_name, callback_url } = req.body;
 
@@ -22,25 +61,42 @@ router.post('/initialize', requireFirebaseAuth, async (req: AuthenticatedRequest
     return res.status(404).json({ error: 'Order not found' });
   }
 
-  if (order.customer_id !== user.uid && !user.isAdmin) {
+  if (user.isAdmin) {
+    return res.status(403).json({ error: 'Admin accounts cannot purchase tickets or initialize payments.' });
+  }
+
+  if (order.customer_id !== user.uid) {
     return res.status(403).json({ error: 'Access denied' });
   }
 
   if (order.status === 'PAID') {
-    return res.status(400).json({ error: 'Order is already paid' });
+    return res.status(409).json({ error: 'This order has already been paid.' });
   }
 
-  if (order.status === 'EXPIRED') {
-    return res.status(400).json({ error: 'Order has expired. Please initiate checkout again.' });
+  if (order.status === 'CANCELLED' || order.status === 'REFUNDED') {
+    return res.status(409).json({ error: `This order is ${order.status.toLowerCase()} and cannot be paid.` });
   }
 
-  const provider = getPaymentProvider(provider_name);
+  if (order.status === 'EXPIRED' || expireOrderIfStale(order.id)) {
+    return res.status(409).json({ error: 'Your ticket reservation expired. Please start a new reservation.' });
+  }
+
+  if (order.total_kobo <= 0) {
+    return res.status(400).json({ error: 'Free orders do not require payment initialization.' });
+  }
+
+  const normalizedProvider = typeof provider_name === 'string' ? provider_name.toLowerCase() : '';
+  if (normalizedProvider && !ALLOWED_PROVIDERS.has(normalizedProvider)) {
+    return res.status(400).json({ error: 'Unsupported payment provider selected.' });
+  }
+
+  const provider = getPaymentProvider(normalizedProvider || undefined);
+  const appBaseUrl = process.env.APP_URL || `${req.protocol}://${req.get('host') || 'localhost:3000'}`;
 
   try {
-    const safeCallback =
-      typeof callback_url === 'string' && (callback_url.startsWith('https://') || callback_url.startsWith('http://'))
-        ? callback_url
-        : `${process.env.APP_URL || 'http://localhost:3000'}/payment-status?ref=${order.payment_reference}`;
+    const safeCallback = isTrustedCallbackUrl(callback_url, appBaseUrl)
+      ? callback_url
+      : `${appBaseUrl.replace(/\/$/, '')}/?ref=${encodeURIComponent(order.payment_reference)}`;
 
     const initResponse = await provider.initializePayment({
       order_id: order.id,
@@ -81,14 +137,19 @@ router.post('/initialize', requireFirebaseAuth, async (req: AuthenticatedRequest
       authorization_url: initResponse.authorization_url,
       reference: order.payment_reference,
       provider: provider.name,
+      expires_at: order.expires_at,
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Failed to initialize payment provider' });
+    res.status(502).json({
+      error: err.message || 'Failed to initialize payment gateway.',
+      order_preserved: true,
+      expires_at: order.expires_at,
+    });
   }
 });
 
 // GET /api/payments/verify/:reference (Order owner, event organizer, or Admin only)
-router.get('/verify/:reference', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+router.get('/verify/:reference', requireAppOrFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
   const user = req.verifiedUser!;
   const { reference } = req.params;
   const order = db.getOrderByReference(reference);
@@ -113,28 +174,86 @@ router.get('/verify/:reference', requireFirebaseAuth, async (req: AuthenticatedR
     return res.json({ status: 'PAID', order, tickets });
   }
 
-  const provider = getPaymentProvider();
-  const verifyRes = await provider.verifyPayment(reference);
-
-  if (verifyRes.status === 'SUCCESSFUL') {
-    order.status = 'PAID';
-    order.updated_at = new Date().toISOString();
-    db.orders.set(order.id, order);
-
-    const tickets = await TicketService.generateTicketsForOrder(order.id);
-
-    await EmailService.sendTicketConfirmationEmail(order.customer_email, {
-      orderId: order.id,
-      customerName: order.customer_name,
-      eventTitle: order.event_title || 'Event',
-      ticketCount: tickets.length,
-      totalAmountFormatted: `₦${(order.total_kobo / 100).toLocaleString()}`,
-    });
-
-    return res.json({ status: 'PAID', order, tickets });
+  if (order.status === 'CANCELLED' || order.status === 'REFUNDED' || order.status === 'EXPIRED') {
+    return res.json({ status: order.status, order, tickets: [] });
   }
 
-  res.json({ status: order.status, order });
+  // Pick the provider used on the latest payment record for this order, falling back to default
+  const latestPayment = Array.from(db.payments.values())
+    .filter((p) => p.order_id === order.id)
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+
+  const provider = getPaymentProvider(latestPayment?.provider);
+
+  try {
+    const verifyRes = await provider.verifyPayment(reference);
+
+    if (verifyRes.status === 'SUCCESSFUL') {
+      const amountMatches = verifyRes.amount_kobo >= order.total_kobo;
+      const currencyMatches =
+        !verifyRes.currency || verifyRes.currency.toUpperCase() === order.currency.toUpperCase();
+
+      if (!amountMatches || !currencyMatches) {
+        db.addAuditLog({
+          actor_id: 'SYSTEM',
+          actor_role: 'SYSTEM',
+          action: 'PAYMENT_AMOUNT_MISMATCH',
+          entity_type: 'ORDER',
+          entity_id: order.id,
+          details_json: JSON.stringify({
+            expected: order.total_kobo,
+            received: verifyRes.amount_kobo,
+            expectedCurrency: order.currency,
+            receivedCurrency: verifyRes.currency,
+          }),
+        });
+        return res.status(409).json({
+          error: 'Payment amount or currency did not match the order total. Please contact support.',
+          status: order.status,
+          order,
+        });
+      }
+
+      order.status = 'PAID';
+      order.updated_at = new Date().toISOString();
+      db.orders.set(order.id, order);
+
+      for (const p of db.payments.values()) {
+        if (p.order_id === order.id || p.provider_reference === reference) {
+          p.status = 'SUCCESSFUL';
+          p.channel = verifyRes.channel || p.channel;
+          p.updated_at = new Date().toISOString();
+          db.payments.set(p.id, p);
+        }
+      }
+
+      const tickets = await TicketService.generateTicketsForOrder(order.id);
+
+      try {
+        await EmailService.sendTicketConfirmationEmail(order.customer_email, {
+          orderId: order.id,
+          customerName: order.customer_name,
+          eventTitle: order.event_title || 'Event',
+          ticketCount: tickets.length,
+          totalAmountFormatted: `₦${(order.total_kobo / 100).toLocaleString()}`,
+        });
+      } catch (emailErr) {
+        console.error('Confirmation email failed after payment verify:', emailErr);
+      }
+
+      return res.json({ status: 'PAID', order, tickets });
+    }
+
+    expireOrderIfStale(order.id);
+    const refreshedOrder = db.getOrderById(order.id)!;
+    return res.json({ status: refreshedOrder.status, order: refreshedOrder, tickets: [] });
+  } catch (err: any) {
+    return res.status(502).json({
+      error: err.message || 'Unable to verify payment right now. Please try again shortly.',
+      status: order.status,
+      order,
+    });
+  }
 });
 
 export default router;
