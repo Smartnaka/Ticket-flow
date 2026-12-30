@@ -83,10 +83,8 @@ export class TicketService {
           created_at: new Date().toISOString(),
         };
 
-        // Persist each ticket before finalizing its reserved inventory. If a later
-        // ticket fails, a retry counts this ticket and only fills the remainder.
-        db.tickets.set(newTicket.id, newTicket);
-        db.finalizeTicketSale(item.ticket_type_id, 1);
+        // Ticket issuance and inventory consumption must succeed or roll back together.
+        db.persistTicketAndFinalizeSale(newTicket);
         generatedTickets.push(newTicket);
       }
     }
