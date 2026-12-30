@@ -92,6 +92,16 @@ export default function App() {
   const [currentView, setCurrentView] = useState('events');
   const [user, setUser] = useState<User | null>(null);
   const [userToken, setUserToken] = useState<string | null>(null);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    const savedTheme = localStorage.getItem('tw_theme');
+    return savedTheme === 'dark' ? 'dark' : 'light';
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+    localStorage.setItem('tw_theme', theme);
+  }, [theme]);
 
   const [globalNotice, setGlobalNotice] = useState<{
     type: 'error' | 'info' | 'success';
@@ -679,6 +689,8 @@ export default function App() {
         onRoleSwitch={handleRoleSwitch}
         user={user}
         onLogout={handleLogout}
+        theme={theme}
+        onToggleTheme={() => setTheme((current) => current === 'light' ? 'dark' : 'light')}
       />
 
       {globalNotice && (
