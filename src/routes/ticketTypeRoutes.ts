@@ -1,6 +1,7 @@
 import { Request, Response, Router } from 'express';
 import { db } from '../db/database';
 import { resolveRequestUser } from '../middleware/appAuth';
+import { TicketType } from '../types';
 
 const router = Router();
 
@@ -23,9 +24,9 @@ router.patch('/:id', async (req: Request, res: Response) => {
     return res.status(403).json({ error: 'You do not own this event' });
   }
 
-  const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+  const body: Record<string, unknown> = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body as Record<string, unknown> : {};
   const allowed = ['name', 'description', 'price_kobo', 'quantity_available', 'max_per_customer', 'sales_start', 'sales_end', 'is_active'];
-  const updates = Object.fromEntries(Object.entries(body).filter(([key]) => allowed.includes(key)));
+  const updates = Object.fromEntries(Object.entries(body).filter(([key]) => allowed.includes(key))) as Partial<Pick<TicketType, 'name' | 'description' | 'price_kobo' | 'quantity_available' | 'max_per_customer' | 'sales_start' | 'sales_end' | 'is_active'>>;
   if (Object.keys(updates).length === 0) {
     return res.status(400).json({ error: 'No valid ticket type fields were provided' });
   }
@@ -51,9 +52,8 @@ router.patch('/:id', async (req: Request, res: Response) => {
   if (updates.is_active !== undefined && typeof updates.is_active !== 'boolean') {
     return res.status(400).json({ error: 'is_active must be a boolean' });
   }
-  for (const field of ['sales_start', 'sales_end']) {
-    if (updates[field] !== undefined &&
-        (typeof updates[field] !== 'string' || !Number.isFinite(Date.parse(updates[field])))) {
+  for (const [field, value] of [['sales_start', updates.sales_start], ['sales_end', updates.sales_end]] as const) {
+    if (value !== undefined && (typeof value !== 'string' || !Number.isFinite(Date.parse(value)))) {
       return res.status(400).json({ error: `${field} must be a valid date` });
     }
   }
