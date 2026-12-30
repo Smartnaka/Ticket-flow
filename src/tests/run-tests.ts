@@ -262,6 +262,69 @@ async function runAllTests() {
     'Atomic fulfilment rejects missing ticket types without persisting a ticket',
   );
 
+  const atomicEventId = `evt_atomic_create_${Date.now()}`;
+  const atomicTicketTypeId = `tt_atomic_create_${Date.now()}`;
+  const atomicNow = new Date().toISOString();
+  const atomicEvent = {
+    id: atomicEventId,
+    organizer_id: 'org_profile_001',
+    organizer_name: 'Test Organizer',
+    title: 'Atomic Event Creation Test',
+    slug: `atomic-event-${Date.now()}`,
+    description: 'Test event persistence',
+    cover_image: '',
+    location: 'Lagos',
+    venue: 'Test Venue',
+    city: 'Lagos',
+    country: 'Nigeria',
+    category: 'Technology & AI',
+    start_date: new Date(Date.now() + 86400000).toISOString(),
+    end_date: new Date(Date.now() + 90000000).toISOString(),
+    status: 'PUBLISHED' as const,
+    is_published: true,
+    ticket_sales_start: atomicNow,
+    ticket_sales_end: new Date(Date.now() + 86400000).toISOString(),
+    max_capacity: 100,
+    created_at: atomicNow,
+    updated_at: atomicNow,
+  };
+  const atomicTicketType = {
+    id: atomicTicketTypeId,
+    event_id: atomicEventId,
+    name: 'General Admission',
+    description: '',
+    price_kobo: 100000,
+    currency: 'NGN',
+    quantity_available: 100,
+    quantity_reserved: 0,
+    quantity_sold: 0,
+    sales_start: atomicNow,
+    sales_end: new Date(Date.now() + 86400000).toISOString(),
+    max_per_customer: 5,
+    is_active: true,
+    created_at: atomicNow,
+    updated_at: atomicNow,
+  };
+  db.persistEventWithTicketTypes(atomicEvent, [atomicTicketType]);
+  assert(
+    db.events.has(atomicEventId) && db.ticketTypes.has(atomicTicketTypeId),
+    'Event and ticket tiers are persisted together',
+  );
+
+  const rejectedEventId = `evt_atomic_reject_${Date.now()}`;
+  let mismatchedTierRejected = false;
+  try {
+    db.persistEventWithTicketTypes({ ...atomicEvent, id: rejectedEventId }, [
+      { ...atomicTicketType, id: `tt_atomic_reject_${Date.now()}`, event_id: 'evt_wrong_owner' },
+    ]);
+  } catch {
+    mismatchedTierRejected = true;
+  }
+  assert(
+    mismatchedTierRejected && !db.events.has(rejectedEventId),
+    'Event creation rejects ticket tiers belonging to another event without partial persistence',
+  );
+
   const lateFailPayload = JSON.stringify({
     event: 'charge.failed',
     id: `evt_late_fail_${concurrentRef}`,
