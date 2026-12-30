@@ -3,6 +3,7 @@ import express from 'express';
 import { db } from '../db/database';
 import { syncFirebaseUserToDb } from '../middleware/appAuth';
 import checkoutRoutes from '../routes/checkoutRoutes';
+import adminRoutes from '../routes/adminRoutes';
 import eventRoutes from '../routes/eventRoutes';
 import paymentRoutes from '../routes/paymentRoutes';
 import { AuthService } from '../services/auth';
@@ -420,7 +421,7 @@ async function runAllTests() {
       name: 'Israel Adeoti',
       isAdmin: true,
     });
-    assert(syncedUser.role === 'CUSTOMER', 'Google sign-in defaults to CUSTOMER (no auto-redirect to Admin Console)');
+    assert(syncedUser.role === 'ADMIN', 'Verified bootstrap admin retains ADMIN role during Firebase sync');
 
     const hostUser = syncFirebaseUserToDb(
       {
@@ -432,7 +433,7 @@ async function runAllTests() {
       },
       'ORGANIZER',
     );
-    assert(hostUser.role === 'ORGANIZER', 'Choosing Host Events sets active role to ORGANIZER');
+    assert(hostUser.role === 'ADMIN', 'Verified bootstrap admin cannot downgrade through preferred role');
 
     if (existingAdminBefore) {
       hostUser.role = existingAdminBefore.role;
@@ -670,6 +671,79 @@ async function runAllTests() {
     db.organizers.delete(`org_${rosterOwnerId}`);
     db.events.delete(rosterEventId);
     db.tickets.delete(rosterTicketId);
+  }
+
+  // TEST 13: Admin event monitoring and reversible moderation
+  console.log('\\n13. RBAC TEST: Admin Event Monitoring & Moderation');
+  const modAdminId = `usr_mod_admin_${Date.now()}`;
+  const modOtherId = `usr_mod_other_${Date.now()}`;
+  const modEventId = `evt_mod_test_${Date.now()}`;
+  const modNow = new Date().toISOString();
+  const modAdmin = {
+    id: modAdminId, name: 'Moderation Admin', email: `mod-admin-${Date.now()}@example.com`,
+    role: 'ADMIN' as const, is_verified: true, created_at: modNow, updated_at: modNow,
+  };
+  const modOther = {
+    id: modOtherId, name: 'Regular Customer', email: `mod-user-${Date.now()}@example.com`,
+    role: 'CUSTOMER' as const, is_verified: true, created_at: modNow, updated_at: modNow,
+  };
+  const modBaseEvent = Array.from(db.events.values())[0];
+  db.users.set(modAdminId, modAdmin);
+  db.users.set(modOtherId, modOther);
+  if (modBaseEvent) {
+    db.events.set(modEventId, {
+      ...modBaseEvent, id: modEventId, title: 'Moderation Test Event',
+      slug: `moderation-test-${Date.now()}`, status: 'PUBLISHED', is_published: true,
+    });
+  }
+  const modApp = express();
+  modApp.use(express.json());
+  modApp.use('/api/admin', adminRoutes);
+  const modServer = modApp.listen(0);
+  try {
+    const addr = modServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}/api/admin/events`;
+    const adminToken = AuthService.generateToken(modAdmin);
+    const otherToken = AuthService.generateToken(modOther);
+    const adminList = await fetch(baseUrl, { headers: { Authorization: `Bearer ${adminToken}` } });
+    const listedEvents = await adminList.json();
+    assert(adminList.status === 200 && listedEvents.some((event: any) => event.id === modEventId), 'Admin can monitor all events, including non-public events');
+    const forbiddenList = await fetch(baseUrl, { headers: { Authorization: `Bearer ${otherToken}` } });
+    assert(forbiddenList.status === 403, 'Non-admin cannot access admin event monitoring');
+    const unauthList = await fetch(baseUrl);
+    assert(unauthList.status === 401, 'Unauthenticated user cannot access admin event monitoring');
+
+    const disableRes = await fetch(`${baseUrl}/${modEventId}/moderation`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ action: 'disable', reason: 'Reported misleading event details.' }),
+    });
+    const disabled = await disableRes.json();
+    assert(disableRes.status === 200 && disabled.event.status === 'DRAFT' && disabled.event.is_published === false, 'Admin can disable a published event from public discovery');
+    assert(!db.getAllEvents({ publishedOnly: true }).some((event) => event.id === modEventId), 'Disabled event is excluded from public event discovery');
+
+    const restoreRes = await fetch(`${baseUrl}/${modEventId}/moderation`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ action: 'restore', reason: 'Report reviewed and resolved.', restore_status: 'PUBLISHED' }),
+    });
+    const restored = await restoreRes.json();
+    assert(restoreRes.status === 200 && restored.event.status === 'PUBLISHED' && restored.event.is_published === true, 'Admin can restore an event after review');
+
+    const invalidReasonRes = await fetch(`${baseUrl}/${modEventId}/moderation`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ action: 'disable', reason: 'bad' }),
+    });
+    assert(invalidReasonRes.status === 400, 'Moderation requires a meaningful reason');
+    const auditActions = Array.from(db.auditLogs.values()).filter((log) => log.entity_id === modEventId);
+    assert(auditActions.some((log) => log.action === 'ADMIN_EVENT_DISABLED') && auditActions.some((log) => log.action === 'ADMIN_EVENT_RESTORED'), 'Moderation actions are written to audit logs');
+  } finally {
+    modServer.close();
+    db.users.delete(modAdminId);
+    db.users.delete(modOtherId);
+    db.events.delete(modEventId);
   }
 
   console.log('----------------------------------------------------');
