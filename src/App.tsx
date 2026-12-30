@@ -1793,7 +1793,7 @@ export default function App() {
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[1120px] text-left text-sm">
                     <thead className="border-b border-[var(--line)] bg-[var(--surface-alt)] text-xs text-[var(--text-muted)]">
-                      <tr><th className="px-4 py-3">Customer / event</th><th className="p-3">Reference</th><th className="p-3">Amount</th><th className="p-3">Order</th><th className="p-3">Payment</th><th className="p-3">Refund</th><th className="p-3">Tickets</th><th className="p-3">Created</th></tr>
+                      <tr><th className="px-4 py-3">Customer / event</th><th className="p-3">Reference</th><th className="p-3">Amount</th><th className="p-3">Order</th><th className="p-3">Payment</th><th className="p-3">Refund</th><th className="p-3">Tickets</th><th className="p-3">Created</th><th className="p-3">Actions</th></tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--line)]">
                       {adminTransactions.map((tx) => (
@@ -1806,6 +1806,44 @@ export default function App() {
                           <td className="p-3"><span className="text-xs font-semibold">{tx.refund_status}</span>{tx.refund_amount_kobo > 0 && <p className="text-xs text-[var(--text-muted)]">{tx.currency} {(tx.refund_amount_kobo / 100).toLocaleString()}</p>}</td>
                           <td className="p-3"><span className={tx.fulfillment_status === 'PENDING' ? 'font-semibold text-[var(--danger)]' : 'text-[var(--text)]'}>{tx.ticket_count}/{tx.expected_ticket_count}</span><p className="text-xs text-[var(--text-muted)]">{tx.fulfillment_status}</p></td>
                           <td className="p-3 whitespace-nowrap text-xs text-[var(--text-muted)]">{new Date(tx.created_at).toLocaleString('en-NG')}</td>
+                          <td className="p-3">
+                            {tx.order_status === 'PAID' && tx.refundable_remaining_kobo > 0 && (
+                              <button type="button" onClick={async () => {
+                                const reason = window.prompt('Reason for refund (10–500 characters):');
+                                if (reason === null) return;
+                                if (reason.trim().length < 10 || reason.trim().length > 500) {
+                                  setAdminError('Enter a refund reason between 10 and 500 characters.');
+                                  return;
+                                }
+                                const rawAmount = window.prompt(`Amount to refund in NGN. Remaining: ₦${(tx.refundable_remaining_kobo / 100).toLocaleString()}. Leave blank for full remaining balance:`);
+                                if (rawAmount === null) return;
+                                const amount = rawAmount.trim() ? Math.round(Number(rawAmount) * 100) : tx.refundable_remaining_kobo;
+                                if (!Number.isSafeInteger(amount) || amount < 1 || amount > tx.refundable_remaining_kobo) {
+                                  setAdminError('Enter a valid refund amount within the remaining refundable balance.');
+                                  return;
+                                }
+                                setAdminActionId(tx.id);
+                                setAdminError('');
+                                try {
+                                  const refundResponse = await fetch('/api/refunds', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+                                    body: JSON.stringify({ order_id: tx.id, reason: reason.trim(), amount_kobo: amount }),
+                                  });
+                                  const refundData = await refundResponse.json().catch(() => null);
+                                  if (!refundResponse.ok) throw new Error(refundData?.error || 'Refund request failed.');
+                                  setGlobalNotice({ type: 'success', message: refundData?.status === 'REFUNDED' ? 'Refund processed successfully.' : 'Refund request submitted. Check its status before retrying.' });
+                                  await fetchAdminTransactions();
+                                } catch (err: any) {
+                                  setAdminError(err?.message || 'Refund request failed.');
+                                } finally {
+                                  setAdminActionId(null);
+                                }
+                              }} disabled={adminActionId === tx.id} className="rounded-[var(--radius-md)] border border-[var(--line)] px-3 py-2 text-xs font-semibold text-[var(--text)] disabled:opacity-50">
+                                {adminActionId === tx.id ? 'Processing…' : 'Issue refund'}
+                              </button>
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
