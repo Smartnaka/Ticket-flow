@@ -175,37 +175,29 @@ router.post('/', async (req: Request, res: Response) => {
     updated_at: now,
   };
 
-  db.events.set(newEvent.id, newEvent);
+  // Build ticket tiers before writing. Event and tiers are persisted atomically.
+  const createdTicketTypes: TicketType[] = ticket_types.map((tt: any) => {
+    const priceNaira = Number(tt.price);
+    return {
+      id: `tt_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      event_id: eventId,
+      name: tt.name || 'General Admission',
+      description: tt.description || '',
+      price_kobo: Math.round(priceNaira * 100),
+      currency: 'NGN',
+      quantity_available: Number(tt.quantity) || 100,
+      quantity_reserved: 0,
+      quantity_sold: 0,
+      sales_start: now,
+      sales_end: start_date,
+      max_per_customer: Number(tt.max_per_customer) || 5,
+      is_active: true,
+      created_at: now,
+      updated_at: now,
+    };
+  });
 
-  // Process ticket types
-  const createdTicketTypes: TicketType[] = [];
-  if (Array.isArray(ticket_types) && ticket_types.length > 0) {
-    for (const tt of ticket_types) {
-      const priceNaira = Number(tt.price);
-      const priceKobo = Math.round(priceNaira * 100);
-
-      const newTt: TicketType = {
-        id: `tt_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-        event_id: eventId,
-        name: tt.name || 'General Admission',
-        description: tt.description || '',
-        price_kobo: priceKobo,
-        currency: 'NGN',
-        quantity_available: Number(tt.quantity) || 100,
-        quantity_reserved: 0,
-        quantity_sold: 0,
-        sales_start: now,
-        sales_end: start_date,
-        max_per_customer: Number(tt.max_per_customer) || 5,
-        is_active: true,
-        created_at: now,
-        updated_at: now,
-      };
-
-      db.ticketTypes.set(newTt.id, newTt);
-      createdTicketTypes.push(newTt);
-    }
-  }
+  db.persistEventWithTicketTypes(newEvent, createdTicketTypes);
 
   db.addAuditLog({
     actor_id: user.id,
