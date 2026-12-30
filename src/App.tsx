@@ -120,6 +120,9 @@ export default function App() {
   const [adminLoading, setAdminLoading] = useState(false);
   const [adminError, setAdminError] = useState('');
   const [adminActionId, setAdminActionId] = useState<string | null>(null);
+  const [adminTransactions, setAdminTransactions] = useState<any[]>([]);
+  const [adminTransactionsLoading, setAdminTransactionsLoading] = useState(false);
+  const [adminTransactionQuery, setAdminTransactionQuery] = useState('');
 
   const [organizerAnalytics, setOrganizerAnalytics] = useState<any | null>(null);
   const [organizerEvents, setOrganizerEvents] = useState<OrganizerEventRow[]>([]);
@@ -305,6 +308,29 @@ export default function App() {
     }
   }, [userToken, role, handleAuthExpired]);
 
+  const fetchAdminTransactions = useCallback(async () => {
+    if (!userToken || role !== 'ADMIN') return;
+    setAdminTransactionsLoading(true);
+    try {
+      const params = new URLSearchParams({ limit: '200' });
+      if (adminTransactionQuery.trim()) params.set('q', adminTransactionQuery.trim());
+      const res = await fetch(`/api/admin/transactions?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${userToken}` },
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 401) {
+        handleAuthExpired('Your admin session expired. Sign in again.');
+        return;
+      }
+      if (!res.ok) throw new Error(data?.error || 'Could not load transactions.');
+      setAdminTransactions(Array.isArray(data?.transactions) ? data.transactions : []);
+    } catch (err: any) {
+      setAdminError(err?.message || 'Could not load transactions.');
+    } finally {
+      setAdminTransactionsLoading(false);
+    }
+  }, [userToken, role, adminTransactionQuery, handleAuthExpired]);
+
   const moderateAdminEvent = async (event: any) => {
     const action = event.status === 'DRAFT' && !event.is_published ? 'restore' : 'disable';
     const reason = window.prompt(action === 'disable'
@@ -389,8 +415,9 @@ export default function App() {
     }
     if (currentView === 'admin-dashboard' && role === 'ADMIN') {
       fetchAdminEvents();
+      fetchAdminTransactions();
     }
-  }, [currentView, role, fetchMyTickets, fetchMyOrders, fetchOrganizerData, fetchAdminEvents]);
+  }, [currentView, role, fetchMyTickets, fetchMyOrders, fetchOrganizerData, fetchAdminEvents, fetchAdminTransactions]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -1742,6 +1769,45 @@ export default function App() {
                           </tr>
                         );
                       })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+            <section className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)]">
+              <div className="flex flex-col gap-3 border-b border-[var(--line)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[var(--text)]">Transaction monitoring</h2>
+                  <p className="mt-1 text-xs text-[var(--text-muted)]">Payment state, refunds and ticket fulfilment. Provider secrets and raw payloads are never exposed.</p>
+                </div>
+                <div className="flex gap-2">
+                  <input value={adminTransactionQuery} onChange={(event) => setAdminTransactionQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') fetchAdminTransactions(); }} placeholder="Search reference, customer or event" aria-label="Search transactions" className="min-h-[40px] min-w-0 rounded-[var(--radius-md)] border border-[var(--line)] bg-[var(--bg)] px-3 text-sm text-[var(--text)] sm:w-72" />
+                  <button type="button" onClick={fetchAdminTransactions} disabled={adminTransactionsLoading} className="rounded-[var(--radius-md)] border border-[var(--line)] px-3 text-sm font-semibold disabled:opacity-50">Search</button>
+                </div>
+              </div>
+              {adminTransactionsLoading && adminTransactions.length === 0 ? (
+                <p className="p-8 text-sm text-[var(--text-muted)]">Loading transactions…</p>
+              ) : adminTransactions.length === 0 ? (
+                <p className="p-8 text-sm text-[var(--text-muted)]">No transactions found.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[1120px] text-left text-sm">
+                    <thead className="border-b border-[var(--line)] bg-[var(--surface-alt)] text-xs text-[var(--text-muted)]">
+                      <tr><th className="px-4 py-3">Customer / event</th><th className="p-3">Reference</th><th className="p-3">Amount</th><th className="p-3">Order</th><th className="p-3">Payment</th><th className="p-3">Refund</th><th className="p-3">Tickets</th><th className="p-3">Created</th></tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--line)]">
+                      {adminTransactions.map((tx) => (
+                        <tr key={tx.id} className="align-top hover:bg-[var(--bg)]/50">
+                          <td className="px-4 py-3"><p className="font-semibold text-[var(--text)]">{tx.customer_name}</p><p className="text-xs text-[var(--text-muted)]">{tx.customer_email}</p><p className="mt-1 text-xs text-[var(--text-muted)]">{tx.event_title}</p></td>
+                          <td className="p-3"><p className="font-mono text-xs">{tx.reference}</p><p className="mt-1 text-xs text-[var(--text-muted)]">{tx.payment_provider || 'No provider'}</p></td>
+                          <td className="p-3 whitespace-nowrap font-mono tabular-nums">{tx.currency} {(tx.amount_kobo / 100).toLocaleString()}</td>
+                          <td className="p-3"><span className="rounded-full bg-[var(--surface-alt)] px-2 py-1 text-xs font-semibold">{tx.order_status}</span></td>
+                          <td className="p-3"><span className="text-xs font-semibold">{tx.payment_status}</span></td>
+                          <td className="p-3"><span className="text-xs font-semibold">{tx.refund_status}</span>{tx.refund_amount_kobo > 0 && <p className="text-xs text-[var(--text-muted)]">{tx.currency} {(tx.refund_amount_kobo / 100).toLocaleString()}</p>}</td>
+                          <td className="p-3"><span className={tx.fulfillment_status === 'PENDING' ? 'font-semibold text-[var(--danger)]' : 'text-[var(--text)]'}>{tx.ticket_count}/{tx.expected_ticket_count}</span><p className="text-xs text-[var(--text-muted)]">{tx.fulfillment_status}</p></td>
+                          <td className="p-3 whitespace-nowrap text-xs text-[var(--text-muted)]">{new Date(tx.created_at).toLocaleString('en-NG')}</td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>
