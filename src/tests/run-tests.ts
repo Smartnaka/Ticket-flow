@@ -3,6 +3,7 @@ import express from 'express';
 import { db } from '../db/database';
 import { syncFirebaseUserToDb } from '../middleware/appAuth';
 import checkoutRoutes from '../routes/checkoutRoutes';
+import eventRoutes from '../routes/eventRoutes';
 import paymentRoutes from '../routes/paymentRoutes';
 import { AuthService } from '../services/auth';
 import { EmailService } from '../services/email';
@@ -593,6 +594,82 @@ async function runAllTests() {
   } finally {
     payServer.close();
     db.users.delete(buyerId);
+  }
+
+  // TEST 12: Attendee roster access control and data isolation
+  console.log('\n12. RBAC TEST: Attendee Roster Ownership & Admin Access');
+  const rosterOwnerId = `usr_roster_owner_${Date.now()}`;
+  const rosterOtherId = `usr_roster_other_${Date.now()}`;
+  const rosterAdminId = `usr_roster_admin_${Date.now()}`;
+  const rosterEventId = `evt_roster_test_${Date.now()}`;
+  const rosterTicketId = `tkt_roster_test_${Date.now()}`;
+  const rosterNow = new Date().toISOString();
+  const rosterOwner = {
+    id: rosterOwnerId, name: 'Roster Owner', email: `roster-owner-${Date.now()}@example.com`,
+    role: 'ORGANIZER' as const, is_verified: true, created_at: rosterNow, updated_at: rosterNow,
+  };
+  const rosterOther = {
+    id: rosterOtherId, name: 'Other Organizer', email: `roster-other-${Date.now()}@example.com`,
+    role: 'ORGANIZER' as const, is_verified: true, created_at: rosterNow, updated_at: rosterNow,
+  };
+  const rosterAdmin = {
+    id: rosterAdminId, name: 'Roster Admin', email: `roster-admin-${Date.now()}@example.com`,
+    role: 'ADMIN' as const, is_verified: true, created_at: rosterNow, updated_at: rosterNow,
+  };
+  db.users.set(rosterOwnerId, rosterOwner);
+  db.users.set(rosterOtherId, rosterOther);
+  db.users.set(rosterAdminId, rosterAdmin);
+  db.organizers.set(`org_${rosterOwnerId}`, {
+    id: `org_${rosterOwnerId}`, user_id: rosterOwnerId, organization_name: 'Roster Owner Events',
+    is_verified: true, created_at: rosterNow,
+  });
+  const rosterBaseEvent = Array.from(db.events.values())[0];
+  if (rosterBaseEvent) {
+    db.events.set(rosterEventId, {
+      ...rosterBaseEvent, id: rosterEventId, organizer_id: `org_${rosterOwnerId}`,
+      title: 'Private Roster Test Event', slug: `private-roster-${Date.now()}`,
+    });
+  }
+  db.tickets.set(rosterTicketId, {
+    ...tkt, id: rosterTicketId, event_id: rosterEventId, ticket_number: `TKT-ROSTER-${Date.now()}`,
+    customer_name: 'Private Attendee', customer_email: 'private-attendee@example.com', created_at: rosterNow,
+  });
+  const rosterApp = express();
+  rosterApp.use('/api/events', eventRoutes);
+  const rosterServer = rosterApp.listen(0);
+  try {
+    const addr = rosterServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const ownerToken = AuthService.generateToken(rosterOwner);
+    const otherToken = AuthService.generateToken(rosterOther);
+    const adminToken = AuthService.generateToken(rosterAdmin);
+    const ownerRosterRes = await fetch(`${baseUrl}/api/events/${rosterEventId}/attendees`, {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    const ownerRoster = await ownerRosterRes.json();
+    assert(
+      ownerRosterRes.status === 200 && ownerRoster.some((a: any) => a.id === rosterTicketId && a.attendee_email === 'private-attendee@example.com'),
+      'Event owner can access attendee roster for their own event',
+    );
+    const otherRosterRes = await fetch(`${baseUrl}/api/events/${rosterEventId}/attendees`, {
+      headers: { Authorization: `Bearer ${otherToken}` },
+    });
+    assert(otherRosterRes.status === 403, 'Another organizer cannot access attendee PII');
+    const adminRosterRes = await fetch(`${baseUrl}/api/events/${rosterEventId}/attendees`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert(adminRosterRes.status === 200, 'Admin can access attendee roster for operational support');
+    const unauthRosterRes = await fetch(`${baseUrl}/api/events/${rosterEventId}/attendees`);
+    assert(unauthRosterRes.status === 401, 'Unauthenticated requests cannot access attendee roster');
+  } finally {
+    rosterServer.close();
+    db.users.delete(rosterOwnerId);
+    db.users.delete(rosterOtherId);
+    db.users.delete(rosterAdminId);
+    db.organizers.delete(`org_${rosterOwnerId}`);
+    db.events.delete(rosterEventId);
+    db.tickets.delete(rosterTicketId);
   }
 
   console.log('----------------------------------------------------');
