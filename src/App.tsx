@@ -126,6 +126,7 @@ export default function App() {
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
+  const [resumeCheckoutAfterAuth, setResumeCheckoutAfterAuth] = useState(false);
   const [refundModalOpen, setRefundModalOpen] = useState(false);
   const [orderToRefund, setOrderToRefund] = useState<Order | null>(null);
 
@@ -365,6 +366,16 @@ export default function App() {
     setUserToken(token);
     setRole(normalizedRole);
     setGlobalNotice(null);
+
+    // Preserve the customer's selected tickets and return them to checkout after sign-in.
+    if (resumeCheckoutAfterAuth && normalizedRole === 'CUSTOMER') {
+      setResumeCheckoutAfterAuth(false);
+      setCurrentView('event-detail');
+      setCheckoutModalOpen(true);
+      return;
+    }
+
+    setResumeCheckoutAfterAuth(false);
     setCurrentView(normalizedRole === 'ORGANIZER' ? 'organizer-dashboard' : 'events');
   };
 
@@ -910,7 +921,21 @@ export default function App() {
 
                   <button
                     type="button"
-                    onClick={() => setCheckoutModalOpen(true)}
+                    onClick={() => {
+                      if (!user || !userToken) {
+                        setResumeCheckoutAfterAuth(true);
+                        setAuthModalOpen(true);
+                        return;
+                      }
+                      if (role !== 'CUSTOMER') {
+                        setGlobalNotice({
+                          type: 'info',
+                          message: 'Switch to Attend events before purchasing a ticket.',
+                        });
+                        return;
+                      }
+                      setCheckoutModalOpen(true);
+                    }}
                     disabled={totalSelectedTicketsCount === 0}
                     className="min-h-[48px] w-full rounded-[var(--radius-md)] bg-[var(--accent)] px-5 py-3 text-sm font-semibold text-[var(--accent-ink)] transition-colors duration-150 hover:bg-[var(--accent-hover)] disabled:opacity-45"
                   >
