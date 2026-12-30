@@ -62,6 +62,35 @@
   background: var(--bg);
 }
 
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg: #0B1118;
+  --surface: #121B25;
+  --surface-alt: #1B2936;
+  --text: #E8EEF5;
+  --text-muted: #A7B5C5;
+  --line: #2B3A49;
+  --line-strong: #536779;
+
+  --accent: #65B6D2;
+  --accent-hover: #8ACBE0;
+  --accent-soft: #1B3542;
+  --accent-ink: #07131A;
+
+  --danger: #FF8291;
+  --danger-soft: #3A2029;
+  --success: #70D5B2;
+  --success-soft: #18372F;
+  --info: #8DBBFF;
+  --info-soft: #1B2E49;
+}
+
+:root[data-theme='dark'] ::selection {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
 * {
   box-sizing: border-box;
 }
