@@ -572,6 +572,21 @@ export default function App() {
         currentView={currentView}
         onNavigate={(view) => {
           setGlobalNotice(null);
+
+          if (view === 'my-tickets') {
+            if (!user || !userToken) {
+              setAuthModalOpen(true);
+              return;
+            }
+            if (role !== 'CUSTOMER') {
+              setGlobalNotice({
+                type: 'info',
+                message: 'Switch to Attend events mode to access your tickets and orders.',
+              });
+              return;
+            }
+          }
+
           setCurrentView(view);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
