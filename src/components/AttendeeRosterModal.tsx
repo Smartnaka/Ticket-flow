@@ -1,4 +1,4 @@
-import { CheckCircle2, Download, Search, X } from 'lucide-react';
+import { CheckCircle2, Download, RefreshCw, Search, X } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import { buildCsvContent, sanitizeFilename } from '../utils/csv';
 
@@ -39,6 +39,7 @@ export const AttendeeRosterModal: React.FC<AttendeeRosterModalProps> = ({
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -84,7 +85,7 @@ export const AttendeeRosterModal: React.FC<AttendeeRosterModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, eventId, token, onAuthExpired]);
+  }, [isOpen, eventId, token, onAuthExpired, refreshKey]);
 
   const counts = useMemo(() => {
     return attendees.reduce(
@@ -210,15 +211,27 @@ export const AttendeeRosterModal: React.FC<AttendeeRosterModalProps> = ({
               </div>
             </dl>
 
-            <button
-              type="button"
-              onClick={handleExportCsv}
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setRefreshKey((value) => value + 1)}
+                disabled={loading}
+                aria-label="Refresh attendee roster"
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--line-strong)] bg-[var(--surface)] px-3 py-2 text-sm font-semibold text-[var(--text)] transition-colors hover:bg-[var(--bg)] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>Refresh</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportCsv}
               disabled={filtered.length === 0 || loading}
               className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-[var(--radius-md)] bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--accent-ink)] transition-colors duration-150 hover:bg-[var(--accent-hover)] disabled:opacity-50"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
               <span>Export CSV ({filtered.length})</span>
-            </button>
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">

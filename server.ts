@@ -4,6 +4,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/database';
 
+import adminRoutes from './src/routes/adminRoutes';
 import analyticsRoutes from './src/routes/analyticsRoutes';
 import authRoutes from './src/routes/authRoutes';
 import checkoutRoutes from './src/routes/checkoutRoutes';
@@ -12,6 +13,7 @@ import eventRoutes from './src/routes/eventRoutes';
 import paymentRoutes from './src/routes/paymentRoutes';
 import refundRoutes from './src/routes/refundRoutes';
 import ticketRoutes from './src/routes/ticketRoutes';
+import ticketTypeRoutes from './src/routes/ticketTypeRoutes';
 import webhookRoutes from './src/routes/webhookRoutes';
 import { createRateLimiter } from './src/middleware/rateLimiter';
 
@@ -45,7 +47,7 @@ async function startServer() {
     res.header('X-Content-Type-Options', 'nosniff');
     res.header('X-Frame-Options', 'SAMEORIGIN');
     res.header('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.header('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
     if (process.env.NODE_ENV === 'production') {
       res.header('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
     }
@@ -77,11 +79,13 @@ async function startServer() {
 
   // API Route Mounting with Rate Limiting
   app.use('/api/auth', authRateLimiter, authRoutes);
+  app.use('/api/admin', adminRoutes);
   app.use('/api/events', eventRoutes);
   app.use('/api/checkout', checkoutRateLimiter, checkoutRoutes);
   app.use('/api/payments', paymentRateLimiter, paymentRoutes);
   app.use('/api/webhooks', webhookRateLimiter, webhookRoutes);
   app.use('/api/tickets', ticketRoutes);
+  app.use('/api/ticket-types', ticketTypeRoutes);
   app.use('/api/refunds', refundRoutes);
   app.use('/api/analytics', analyticsRoutes);
   if (process.env.NODE_ENV !== 'production') app.use('/api/dev', devRoutes);

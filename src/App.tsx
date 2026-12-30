@@ -11,6 +11,7 @@ import {
   Receipt,
   RefreshCw,
   Search,
+  ShieldCheck,
   Ticket,
   Trash2,
   Users,
@@ -25,6 +26,7 @@ import { EventCard } from './components/EventCard';
 import { Navbar } from './components/Navbar';
 import { OrganizerCreateEventModal } from './components/OrganizerCreateEventModal';
 import { OrganizerScanner } from './components/OrganizerScanner';
+import { OrganizerTicketTierManager } from './components/OrganizerTicketTierManager';
 import { RefundModal } from './components/RefundModal';
 import { TicketCard } from './components/TicketCard';
 import { useAuth } from './context/AuthContext';
@@ -112,6 +114,14 @@ export default function App() {
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
 
+  const [adminEvents, setAdminEvents] = useState<any[]>([]);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminError, setAdminError] = useState('');
+  const [adminActionId, setAdminActionId] = useState<string | null>(null);
+  const [adminTransactions, setAdminTransactions] = useState<any[]>([]);
+  const [adminTransactionsLoading, setAdminTransactionsLoading] = useState(false);
+  const [adminTransactionQuery, setAdminTransactionQuery] = useState('');
+
   const [organizerAnalytics, setOrganizerAnalytics] = useState<any | null>(null);
   const [organizerEvents, setOrganizerEvents] = useState<OrganizerEventRow[]>([]);
   const [organizerError, setOrganizerError] = useState('');
@@ -121,9 +131,11 @@ export default function App() {
   const [createEventModalOpen, setCreateEventModalOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<OrganizerEventRow | null>(null);
   const [rosterEvent, setRosterEvent] = useState<{ id: string; title: string } | null>(null);
+  const [ticketTierEvent, setTicketTierEvent] = useState<OrganizerEventRow | null>(null);
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
+  const [resumeCheckoutAfterAuth, setResumeCheckoutAfterAuth] = useState(false);
   const [refundModalOpen, setRefundModalOpen] = useState(false);
   const [orderToRefund, setOrderToRefund] = useState<Order | null>(null);
 
@@ -183,7 +195,7 @@ export default function App() {
           throw new Error(data?.error || 'Could not sync Google session');
         }
         if (cancelled) return;
-        const normalizedRole: UserRole = data.user.role === 'ORGANIZER' ? 'ORGANIZER' : 'CUSTOMER';
+        const normalizedRole: UserRole = data.user.role === 'ADMIN' ? 'ADMIN' : data.user.role === 'ORGANIZER' ? 'ORGANIZER' : 'CUSTOMER';
         setUser({ ...(data.user as User), role: normalizedRole });
         setUserToken(idToken);
         setRole(normalizedRole);
@@ -271,6 +283,80 @@ export default function App() {
     }
   }, [userToken, handleAuthExpired]);
 
+  const fetchAdminEvents = useCallback(async () => {
+    if (!userToken || role !== 'ADMIN') return;
+    setAdminLoading(true);
+    setAdminError('');
+    try {
+      const res = await fetch('/api/admin/events', {
+        headers: { Authorization: `Bearer ${userToken}` },
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 401) {
+        handleAuthExpired('Your admin session expired. Sign in again.');
+        return;
+      }
+      if (!res.ok) throw new Error(data?.error || 'Could not load platform events.');
+      setAdminEvents(Array.isArray(data) ? data : []);
+    } catch (err: any) {
+      setAdminError(err?.message || 'Could not load platform events.');
+    } finally {
+      setAdminLoading(false);
+    }
+  }, [userToken, role, handleAuthExpired]);
+
+  const fetchAdminTransactions = useCallback(async () => {
+    if (!userToken || role !== 'ADMIN') return;
+    setAdminTransactionsLoading(true);
+    try {
+      const params = new URLSearchParams({ limit: '200' });
+      if (adminTransactionQuery.trim()) params.set('q', adminTransactionQuery.trim());
+      const res = await fetch(`/api/admin/transactions?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${userToken}` },
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 401) {
+        handleAuthExpired('Your admin session expired. Sign in again.');
+        return;
+      }
+      if (!res.ok) throw new Error(data?.error || 'Could not load transactions.');
+      setAdminTransactions(Array.isArray(data?.transactions) ? data.transactions : []);
+    } catch (err: any) {
+      setAdminError(err?.message || 'Could not load transactions.');
+    } finally {
+      setAdminTransactionsLoading(false);
+    }
+  }, [userToken, role, adminTransactionQuery, handleAuthExpired]);
+
+  const moderateAdminEvent = async (event: any) => {
+    const action = event.status === 'DRAFT' && !event.is_published ? 'restore' : 'disable';
+    const reason = window.prompt(action === 'disable'
+      ? 'Why are you disabling this event? (10–500 characters)'
+      : 'Why are you restoring this event? (10–500 characters)');
+    if (reason === null) return;
+    if (reason.trim().length < 10 || reason.trim().length > 500) {
+      setAdminError('Enter a moderation reason between 10 and 500 characters.');
+      return;
+    }
+    setAdminActionId(event.id);
+    setAdminError('');
+    try {
+      const res = await fetch(`/api/admin/events/${encodeURIComponent(event.id)}/moderation`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+        body: JSON.stringify({ action, reason: reason.trim(), ...(action === 'restore' ? { restore_status: 'PUBLISHED' } : {}) }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || 'Moderation action failed.');
+      await fetchAdminEvents();
+      setGlobalNotice({ type: 'success', message: action === 'disable' ? 'Event removed from public discovery.' : 'Event restored to public discovery.' });
+    } catch (err: any) {
+      setAdminError(err?.message || 'Moderation action failed.');
+    } finally {
+      setAdminActionId(null);
+    }
+  };
+
   const fetchOrganizerData = useCallback(async () => {
     if (!userToken) {
       setOrganizerAnalytics(null);
@@ -324,7 +410,11 @@ export default function App() {
     if (currentView === 'organizer-dashboard') {
       fetchOrganizerData();
     }
-  }, [currentView, role, fetchMyTickets, fetchMyOrders, fetchOrganizerData]);
+    if (currentView === 'admin-dashboard' && role === 'ADMIN') {
+      fetchAdminEvents();
+      fetchAdminTransactions();
+    }
+  }, [currentView, role, fetchMyTickets, fetchMyOrders, fetchOrganizerData, fetchAdminEvents, fetchAdminTransactions]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -357,12 +447,22 @@ export default function App() {
   }, [authReady, firebaseUser, getIdToken]);
 
   const handleAuthSuccess = (userData: User, token: string) => {
-    const normalizedRole: UserRole = userData.role === 'ORGANIZER' ? 'ORGANIZER' : 'CUSTOMER';
+    const normalizedRole: UserRole = userData.role === 'ADMIN' ? 'ADMIN' : userData.role === 'ORGANIZER' ? 'ORGANIZER' : 'CUSTOMER';
     setUser({ ...userData, role: normalizedRole });
     setUserToken(token);
     setRole(normalizedRole);
     setGlobalNotice(null);
-    setCurrentView(normalizedRole === 'ORGANIZER' ? 'organizer-dashboard' : 'events');
+
+    // Preserve the customer's selected tickets and return them to checkout after sign-in.
+    if (resumeCheckoutAfterAuth && normalizedRole === 'CUSTOMER') {
+      setResumeCheckoutAfterAuth(false);
+      setCurrentView('event-detail');
+      setCheckoutModalOpen(true);
+      return;
+    }
+
+    setResumeCheckoutAfterAuth(false);
+    setCurrentView(normalizedRole === 'ADMIN' ? 'admin-dashboard' : normalizedRole === 'ORGANIZER' ? 'organizer-dashboard' : 'events');
   };
 
   const handleLogout = async () => {
@@ -557,6 +657,21 @@ export default function App() {
         currentView={currentView}
         onNavigate={(view) => {
           setGlobalNotice(null);
+
+          if (view === 'my-tickets') {
+            if (!user || !userToken) {
+              setAuthModalOpen(true);
+              return;
+            }
+            if (role !== 'CUSTOMER') {
+              setGlobalNotice({
+                type: 'info',
+                message: 'Switch to Attend events mode to access your tickets and orders.',
+              });
+              return;
+            }
+          }
+
           setCurrentView(view);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
@@ -906,7 +1021,21 @@ export default function App() {
 
                   <button
                     type="button"
-                    onClick={() => setCheckoutModalOpen(true)}
+                    onClick={() => {
+                      if (!user || !userToken) {
+                        setResumeCheckoutAfterAuth(true);
+                        setAuthModalOpen(true);
+                        return;
+                      }
+                      if (role !== 'CUSTOMER') {
+                        setGlobalNotice({
+                          type: 'info',
+                          message: 'Switch to Attend events before purchasing a ticket.',
+                        });
+                        return;
+                      }
+                      setCheckoutModalOpen(true);
+                    }}
                     disabled={totalSelectedTicketsCount === 0}
                     className="min-h-[48px] w-full rounded-[var(--radius-md)] bg-[var(--accent)] px-5 py-3 text-sm font-semibold text-[var(--accent-ink)] transition-colors duration-150 hover:bg-[var(--accent-hover)] disabled:opacity-45"
                   >
@@ -1441,6 +1570,14 @@ export default function App() {
                                 </button>
                                 <button
                                   type="button"
+                                  onClick={() => setTicketTierEvent(evt)}
+                                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--text)] transition-colors hover:bg-[var(--bg)]"
+                                >
+                                  <Ticket className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Tickets</span>
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => {
                                     setEditingEvent(evt);
                                     setCreateEventModalOpen(true);
@@ -1726,6 +1863,17 @@ export default function App() {
           if (currentView === 'organizer-dashboard') fetchOrganizerData();
         }}
       />
+
+      {ticketTierEvent && (
+        <OrganizerTicketTierManager
+          eventId={ticketTierEvent.id}
+          eventTitle={ticketTierEvent.title}
+          ticketTypes={ticketTierEvent.ticket_types || []}
+          token={userToken}
+          onClose={() => setTicketTierEvent(null)}
+          onSaved={() => fetchOrganizerData()}
+        />
+      )}
 
       <AttendeeRosterModal
         isOpen={Boolean(rosterEvent)}

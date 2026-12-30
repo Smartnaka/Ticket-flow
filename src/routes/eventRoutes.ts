@@ -124,12 +124,35 @@ router.post('/', async (req: Request, res: Response) => {
     ticket_types,
   } = req.body;
 
-  if (!title || !description || !venue || !location || !city || !country || !category || !start_date || !end_date || !Array.isArray(ticket_types) || !ticket_types.length) {
+  const requiredTextFields = [title, description, venue, location, city, country, category];
+  if (requiredTextFields.some((value) => typeof value !== 'string' || !value.trim()) ||
+      typeof start_date !== 'string' || typeof end_date !== 'string' ||
+      !Array.isArray(ticket_types) || ticket_types.length === 0) {
     return res.status(400).json({ error: 'title, description, location, venue, city, country, category, dates, and at least one ticket type are required' });
   }
-  if (Number.isNaN(Date.parse(start_date)) || Number.isNaN(Date.parse(end_date)) || new Date(end_date) <= new Date(start_date)) return res.status(400).json({ error: 'Event dates must be valid and end_date must be after start_date' });
-  if (ticket_types.some((tt: any) => !tt?.name || !Number.isFinite(Number(tt.price)) || Number(tt.price) < 0 || !Number.isInteger(Number(tt.quantity)) || Number(tt.quantity) < 1)) {
-    return res.status(400).json({ error: 'Each ticket type requires a name, non-negative price, and positive integer quantity' });
+  if (!Number.isFinite(Date.parse(start_date)) || !Number.isFinite(Date.parse(end_date)) || new Date(end_date) <= new Date(start_date)) {
+    return res.status(400).json({ error: 'Event dates must be valid and end_date must be after start_date' });
+  }
+
+  const invalidTicketType = ticket_types.some((tt: any) => {
+    if (!tt || typeof tt.name !== 'string' || !tt.name.trim()) return true;
+    const price = Number(tt.price);
+    const quantity = Number(tt.quantity);
+    const maxPerCustomer = tt.max_per_customer === undefined ? Math.min(5, quantity) : Number(tt.max_per_customer);
+    const priceInKobo = Math.round(price * 100);
+    return !Number.isFinite(price) || price < 0 ||
+      Math.abs(price * 100 - priceInKobo) > 1e-7 || !Number.isSafeInteger(priceInKobo) ||
+      !Number.isSafeInteger(quantity) || quantity < 1 ||
+      !Number.isSafeInteger(maxPerCustomer) || maxPerCustomer < 1 || maxPerCustomer > quantity;
+  });
+  if (invalidTicketType) {
+    return res.status(400).json({ error: 'Each ticket type requires a name, price with at most 2 decimal places, positive integer quantity, and max_per_customer between 1 and its quantity' });
+  }
+
+  const totalTicketQuantity = ticket_types.reduce((sum: number, tt: any) => sum + Number(tt.quantity), 0);
+  const capacity = max_capacity === undefined ? Math.max(500, totalTicketQuantity) : Number(max_capacity);
+  if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity < totalTicketQuantity) {
+    return res.status(400).json({ error: 'max_capacity must be a positive whole number and cannot be lower than the total ticket quantity' });
   }
 
   let organizerProfile = Array.from(db.organizers.values()).find((o) => o.user_id === user.id);
@@ -159,7 +182,7 @@ router.post('/', async (req: Request, res: Response) => {
     id: eventId,
     organizer_id: organizerProfile.id,
     organizer_name: organizerProfile.organization_name,
-    title,
+    title: title.trim(),
     slug,
     description,
     cover_image: cover_image || '',
@@ -170,42 +193,34 @@ router.post('/', async (req: Request, res: Response) => {
     is_published: true,
     ticket_sales_start: now,
     ticket_sales_end: start_date,
-    max_capacity: max_capacity || 500,
+    max_capacity: capacity,
     created_at: now,
     updated_at: now,
   };
 
-  db.events.set(newEvent.id, newEvent);
+  // Build ticket tiers before writing. Event and tiers are persisted atomically.
+  const createdTicketTypes: TicketType[] = ticket_types.map((tt: any) => {
+    const priceNaira = Number(tt.price);
+    return {
+      id: `tt_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      event_id: eventId,
+      name: tt.name.trim(),
+      description: tt.description || '',
+      price_kobo: Math.round(priceNaira * 100),
+      currency: 'NGN',
+      quantity_available: Number(tt.quantity) || 100,
+      quantity_reserved: 0,
+      quantity_sold: 0,
+      sales_start: now,
+      sales_end: start_date,
+      max_per_customer: tt.max_per_customer === undefined ? Math.min(5, Number(tt.quantity)) : Number(tt.max_per_customer),
+      is_active: true,
+      created_at: now,
+      updated_at: now,
+    };
+  });
 
-  // Process ticket types
-  const createdTicketTypes: TicketType[] = [];
-  if (Array.isArray(ticket_types) && ticket_types.length > 0) {
-    for (const tt of ticket_types) {
-      const priceNaira = Number(tt.price);
-      const priceKobo = Math.round(priceNaira * 100);
-
-      const newTt: TicketType = {
-        id: `tt_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-        event_id: eventId,
-        name: tt.name || 'General Admission',
-        description: tt.description || '',
-        price_kobo: priceKobo,
-        currency: 'NGN',
-        quantity_available: Number(tt.quantity) || 100,
-        quantity_reserved: 0,
-        quantity_sold: 0,
-        sales_start: now,
-        sales_end: start_date,
-        max_per_customer: Number(tt.max_per_customer) || 5,
-        is_active: true,
-        created_at: now,
-        updated_at: now,
-      };
-
-      db.ticketTypes.set(newTt.id, newTt);
-      createdTicketTypes.push(newTt);
-    }
-  }
+  db.persistEventWithTicketTypes(newEvent, createdTicketTypes);
 
   db.addAuditLog({
     actor_id: user.id,
@@ -287,34 +302,81 @@ router.patch('/:id', async (req: Request, res: Response) => {
     Object.entries(req.body || {}).filter(([key]) => allowedFields.includes(key))
   );
 
+  if (Object.keys(updates).length === 0) {
+    return res.status(400).json({ error: 'No valid event fields were provided' });
+  }
+
+  const textFields = ['title', 'description', 'cover_image', 'location', 'venue', 'city', 'country', 'category'];
+  for (const field of textFields) {
+    if (updates[field] !== undefined && typeof updates[field] !== 'string') {
+      return res.status(400).json({ error: `${field} must be a string` });
+    }
+  }
+  for (const field of ['title', 'description', 'location', 'venue', 'city', 'country', 'category']) {
+    if (updates[field] !== undefined && !updates[field].trim()) {
+      return res.status(400).json({ error: `${field} cannot be empty` });
+    }
+  }
+
   if (updates.status !== undefined) {
     if (!VALID_EVENT_STATUSES.includes(updates.status)) {
       return res.status(400).json({ error: `Invalid status. Must be one of: ${VALID_EVENT_STATUSES.join(', ')}` });
     }
     updates.is_published = updates.status === 'PUBLISHED';
   } else if (updates.is_published !== undefined) {
-    updates.is_published = Boolean(updates.is_published);
+    if (typeof updates.is_published !== 'boolean') {
+      return res.status(400).json({ error: 'is_published must be a boolean' });
+    }
     updates.status = updates.is_published ? 'PUBLISHED' : 'DRAFT';
   }
 
   const nextStart = updates.start_date ?? event.start_date;
   const nextEnd = updates.end_date ?? event.end_date;
   if (updates.start_date !== undefined || updates.end_date !== undefined) {
-    if (Number.isNaN(Date.parse(nextStart)) || Number.isNaN(Date.parse(nextEnd)) || new Date(nextEnd) <= new Date(nextStart)) {
+    if (typeof nextStart !== 'string' || typeof nextEnd !== 'string' ||
+        !Number.isFinite(Date.parse(nextStart)) || !Number.isFinite(Date.parse(nextEnd)) ||
+        new Date(nextEnd) <= new Date(nextStart)) {
       return res.status(400).json({ error: 'Event dates must be valid and end_date must be after start_date' });
+    }
+  }
+
+  for (const field of ['ticket_sales_start', 'ticket_sales_end']) {
+    if (updates[field] !== undefined &&
+        (typeof updates[field] !== 'string' || !Number.isFinite(Date.parse(updates[field])))) {
+      return res.status(400).json({ error: `${field} must be a valid date` });
+    }
+  }
+
+  if (updates.ticket_sales_start !== undefined || updates.ticket_sales_end !== undefined) {
+    const salesStart = updates.ticket_sales_start ?? event.ticket_sales_start;
+    const salesEnd = updates.ticket_sales_end ?? event.ticket_sales_end;
+    if (new Date(salesEnd) <= new Date(salesStart)) {
+      return res.status(400).json({ error: 'ticket_sales_end must be after ticket_sales_start' });
     }
   }
 
   if (updates.max_capacity !== undefined) {
     const cap = Number(updates.max_capacity);
-    if (!Number.isInteger(cap) || cap < 1) {
-      return res.status(400).json({ error: 'max_capacity must be a positive whole number' });
+    const eventTicketTypes = Array.from(db.ticketTypes.values()).filter((tt) => tt.event_id === event.id);
+    const committedTickets = eventTicketTypes.reduce((sum, tt) => sum + tt.quantity_sold + tt.quantity_reserved, 0);
+    if (!Number.isSafeInteger(cap) || cap < 1 || cap < committedTickets) {
+      return res.status(400).json({ error: 'max_capacity must be a positive whole number and cannot be lower than sold and reserved tickets' });
     }
     updates.max_capacity = cap;
   }
 
-  if (updates.title !== undefined && String(updates.title).trim().length < 2) {
-    return res.status(400).json({ error: 'Event title must be at least 2 characters' });
+  if (updates.title !== undefined) {
+    const title = updates.title.trim();
+    if (title.length < 2) {
+      return res.status(400).json({ error: 'Event title must be at least 2 characters' });
+    }
+    const nextSlug = slugify(title);
+    const slugOwner = db.getEventBySlug(nextSlug);
+    if (slugOwner && slugOwner.id !== event.id) {
+      return res.status(409).json({ error: 'An event with a similar title already exists' });
+    }
+    updates.title = title;
+    updates.slug = nextSlug;
   }
 
   Object.assign(event, updates, { updated_at: new Date().toISOString() });

@@ -55,6 +55,7 @@ class DatabaseEngine {
   private ticketLocks: Map<string, boolean> = new Map();
   private sqlite: any;
   private isRestoring = true;
+  private persistenceBatchDepth = 0;
 
   constructor() {
     const configuredPath = process.env.DATABASE_URL || 'file:./data/ticketwave.db';
@@ -127,8 +128,8 @@ class DatabaseEngine {
     this.auditLogs = state.auditLogs || []; this.sentEmails = state.sentEmails || []; this.resetTokens = new Map(state.resetTokens || []);
   }
 
-  private persist() {
-    if (this.isRestoring) return;
+  private persist(force = false) {
+    if (this.isRestoring || (this.persistenceBatchDepth > 0 && !force)) return;
     const state = {
       users: [...this.users], userPasswords: [...this.userPasswords], organizers: [...this.organizers], events: [...this.events],
       ticketTypes: [...this.ticketTypes], orders: [...this.orders], orderItems: [...this.orderItems], tickets: [...this.tickets],
@@ -604,6 +605,99 @@ class DatabaseEngine {
       tt.quantity_sold += quantity;
       tt.updated_at = new Date().toISOString();
       this.ticketTypes.set(tt.id, tt);
+    }
+  }
+
+  /**
+   * Atomically records an issued ticket and consumes its reserved inventory.
+   * Both changes are stored in the same SQLite transaction.
+   */
+  public persistEventWithTicketTypes(event: Event, ticketTypes: TicketType[]): void {
+    if (this.events.has(event.id) || ticketTypes.some((type) => this.ticketTypes.has(type.id))) {
+      throw new Error('Event or ticket type already exists');
+    }
+    if (ticketTypes.some((type) => type.event_id !== event.id)) {
+      throw new Error('Every ticket type must belong to the event being created');
+    }
+
+    this.sqlite.exec('BEGIN IMMEDIATE');
+    this.persistenceBatchDepth += 1;
+    try {
+      this.events.set(event.id, event);
+      for (const type of ticketTypes) this.ticketTypes.set(type.id, type);
+      this.persist(true);
+      this.sqlite.exec('COMMIT');
+    } catch (error) {
+      try { this.sqlite.exec('ROLLBACK'); } catch { /* transaction may already be closed */ }
+      Map.prototype.delete.call(this.events, event.id);
+      for (const type of ticketTypes) Map.prototype.delete.call(this.ticketTypes, type.id);
+      throw error;
+    } finally {
+      this.persistenceBatchDepth -= 1;
+    }
+  }
+
+  public persistTicketAndFinalizeSale(ticket: Ticket): void {
+    if (this.tickets.has(ticket.id)) {
+      throw new Error(`Ticket ${ticket.id} already exists`);
+    }
+    const currentType = this.ticketTypes.get(ticket.ticket_type_id);
+    if (!currentType) {
+      throw new Error(`Ticket type ${ticket.ticket_type_id} not found`);
+    }
+
+    const previousType: TicketType = { ...currentType };
+    this.sqlite.exec('BEGIN IMMEDIATE');
+    this.persistenceBatchDepth += 1;
+    try {
+      const updatedType: TicketType = {
+        ...currentType,
+        quantity_reserved: Math.max(0, currentType.quantity_reserved - 1),
+        quantity_sold: currentType.quantity_sold + 1,
+        updated_at: new Date().toISOString(),
+      };
+      this.ticketTypes.set(ticket.ticket_type_id, updatedType);
+      this.tickets.set(ticket.id, ticket);
+      this.persist(true);
+      this.sqlite.exec('COMMIT');
+    } catch (error) {
+      try { this.sqlite.exec('ROLLBACK'); } catch { /* transaction may already be closed */ }
+      Map.prototype.delete.call(this.tickets, ticket.id);
+      Map.prototype.set.call(this.ticketTypes, ticket.ticket_type_id, previousType);
+      throw error;
+    } finally {
+      this.persistenceBatchDepth -= 1;
+    }
+  }
+
+  public persistTicketCheckIn(ticket: Ticket, audit: Omit<AuditLog, 'id' | 'created_at'>): void {
+    const currentTicket = this.tickets.get(ticket.id);
+    if (!currentTicket || currentTicket.status !== 'VALID') {
+      throw new Error('Ticket is no longer eligible for check-in');
+    }
+
+    const previousTicket: Ticket = { ...currentTicket };
+    const auditEntry: AuditLog = {
+      id: `audit_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      ...audit,
+      created_at: new Date().toISOString(),
+    };
+
+    this.sqlite.exec('BEGIN IMMEDIATE');
+    this.persistenceBatchDepth += 1;
+    try {
+      this.tickets.set(ticket.id, ticket);
+      this.auditLogs.unshift(auditEntry);
+      this.persist(true);
+      this.sqlite.exec('COMMIT');
+    } catch (error) {
+      try { this.sqlite.exec('ROLLBACK'); } catch { /* transaction may already be closed */ }
+      Map.prototype.set.call(this.tickets, ticket.id, previousTicket);
+      const auditIndex = this.auditLogs.indexOf(auditEntry);
+      if (auditIndex >= 0) this.auditLogs.splice(auditIndex, 1);
+      throw error;
+    } finally {
+      this.persistenceBatchDepth -= 1;
     }
   }
 

@@ -214,8 +214,18 @@ router.get('/verify/:reference', requireAppOrFirebaseAuth, async (req: Authentic
   }
 
   if (order.status === 'PAID') {
-    const tickets = Array.from(db.tickets.values()).filter((t) => t.order_id === order.id);
-    return res.json({ status: 'PAID', order, tickets });
+    try {
+      const tickets = await TicketService.generateTicketsForOrder(order.id);
+      return res.json({ status: 'PAID', fulfillment_status: 'COMPLETE', order, tickets });
+    } catch (err: any) {
+      console.error('Paid order ticket fulfilment retry failed:', err);
+      return res.status(503).json({
+        status: 'PAID',
+        fulfillment_status: 'PENDING',
+        error: 'Payment was received, but ticket generation is still pending. Please retry shortly.',
+        order_id: order.id,
+      });
+    }
   }
 
   if (order.status === 'CANCELLED' || order.status === 'REFUNDED' || order.status === 'EXPIRED') {
@@ -237,9 +247,12 @@ router.get('/verify/:reference', requireAppOrFirebaseAuth, async (req: Authentic
     const verifyRes = await provider.verifyPayment(verifyTarget);
 
     if (verifyRes.status === 'SUCCESSFUL') {
-      const amountMatches = verifyRes.amount_kobo >= order.total_kobo;
+      // The gateway must confirm the exact amount and currency for this order.
+      // Accepting an overpayment can hide a reference mix-up or tampered transaction.
+      const amountMatches = verifyRes.amount_kobo === order.total_kobo;
       const currencyMatches =
-        !verifyRes.currency || verifyRes.currency.toUpperCase() === order.currency.toUpperCase();
+        typeof verifyRes.currency === 'string' &&
+        verifyRes.currency.toUpperCase() === order.currency.toUpperCase();
 
       if (!amountMatches || !currencyMatches) {
         db.addAuditLog({

@@ -3,6 +3,8 @@ import express from 'express';
 import { db } from '../db/database';
 import { syncFirebaseUserToDb } from '../middleware/appAuth';
 import checkoutRoutes from '../routes/checkoutRoutes';
+import adminRoutes from '../routes/adminRoutes';
+import eventRoutes from '../routes/eventRoutes';
 import paymentRoutes from '../routes/paymentRoutes';
 import { AuthService } from '../services/auth';
 import { EmailService } from '../services/email';
@@ -235,6 +237,100 @@ async function runAllTests() {
   const totalPersistedForOrd = Array.from(db.tickets.values()).filter((t) => t.order_id === concurrentOrdId).length;
   assert(genA.length === 2 && genB.length === 2 && totalPersistedForOrd === 2, 'Concurrent ticket generation produced exactly 2 unique tickets');
 
+  const inventoryAfterGeneration = db.ticketTypes.get('tt_regular_001')!;
+  assert(
+    inventoryAfterGeneration.quantity_sold === 51 && inventoryAfterGeneration.quantity_reserved === 0,
+    'Each issued ticket consumes exactly one reserved inventory unit',
+  );
+
+  await TicketService.generateTicketsForOrder(concurrentOrdId);
+  const inventoryAfterRetry = db.ticketTypes.get('tt_regular_001')!;
+  assert(
+    inventoryAfterRetry.quantity_sold === inventoryAfterGeneration.quantity_sold &&
+      inventoryAfterRetry.quantity_reserved === inventoryAfterGeneration.quantity_reserved,
+    'Repeated fulfilment does not consume inventory twice',
+  );
+
+  const invalidTicket = {
+    ...genA[0],
+    id: `tkt_atomic_failure_${Date.now()}`,
+    ticket_number: `TKT-ATOMIC-${Date.now()}`,
+    ticket_type_id: 'tt_missing_atomic_test',
+  };
+  let atomicFailureRejected = false;
+  try {
+    db.persistTicketAndFinalizeSale(invalidTicket);
+  } catch {
+    atomicFailureRejected = true;
+  }
+  assert(
+    atomicFailureRejected && !db.tickets.has(invalidTicket.id),
+    'Atomic fulfilment rejects missing ticket types without persisting a ticket',
+  );
+
+  const atomicEventId = `evt_atomic_create_${Date.now()}`;
+  const atomicTicketTypeId = `tt_atomic_create_${Date.now()}`;
+  const atomicNow = new Date().toISOString();
+  const atomicEvent = {
+    id: atomicEventId,
+    organizer_id: 'org_profile_001',
+    organizer_name: 'Test Organizer',
+    title: 'Atomic Event Creation Test',
+    slug: `atomic-event-${Date.now()}`,
+    description: 'Test event persistence',
+    cover_image: '',
+    location: 'Lagos',
+    venue: 'Test Venue',
+    city: 'Lagos',
+    country: 'Nigeria',
+    category: 'Technology & AI',
+    start_date: new Date(Date.now() + 86400000).toISOString(),
+    end_date: new Date(Date.now() + 90000000).toISOString(),
+    status: 'PUBLISHED' as const,
+    is_published: true,
+    ticket_sales_start: atomicNow,
+    ticket_sales_end: new Date(Date.now() + 86400000).toISOString(),
+    max_capacity: 100,
+    created_at: atomicNow,
+    updated_at: atomicNow,
+  };
+  const atomicTicketType = {
+    id: atomicTicketTypeId,
+    event_id: atomicEventId,
+    name: 'General Admission',
+    description: '',
+    price_kobo: 100000,
+    currency: 'NGN',
+    quantity_available: 100,
+    quantity_reserved: 0,
+    quantity_sold: 0,
+    sales_start: atomicNow,
+    sales_end: new Date(Date.now() + 86400000).toISOString(),
+    max_per_customer: 5,
+    is_active: true,
+    created_at: atomicNow,
+    updated_at: atomicNow,
+  };
+  db.persistEventWithTicketTypes(atomicEvent, [atomicTicketType]);
+  assert(
+    db.events.has(atomicEventId) && db.ticketTypes.has(atomicTicketTypeId),
+    'Event and ticket tiers are persisted together',
+  );
+
+  const rejectedEventId = `evt_atomic_reject_${Date.now()}`;
+  let mismatchedTierRejected = false;
+  try {
+    db.persistEventWithTicketTypes({ ...atomicEvent, id: rejectedEventId }, [
+      { ...atomicTicketType, id: `tt_atomic_reject_${Date.now()}`, event_id: 'evt_wrong_owner' },
+    ]);
+  } catch {
+    mismatchedTierRejected = true;
+  }
+  assert(
+    mismatchedTierRejected && !db.events.has(rejectedEventId),
+    'Event creation rejects ticket tiers belonging to another event without partial persistence',
+  );
+
   const lateFailPayload = JSON.stringify({
     event: 'charge.failed',
     id: `evt_late_fail_${concurrentRef}`,
@@ -331,7 +427,7 @@ async function runAllTests() {
       name: 'Israel Adeoti',
       isAdmin: true,
     });
-    assert(syncedUser.role === 'CUSTOMER', 'Google sign-in defaults to CUSTOMER (no auto-redirect to Admin Console)');
+    assert(syncedUser.role === 'ADMIN', 'Verified bootstrap admin retains ADMIN role during Firebase sync');
 
     const hostUser = syncFirebaseUserToDb(
       {
@@ -343,7 +439,7 @@ async function runAllTests() {
       },
       'ORGANIZER',
     );
-    assert(hostUser.role === 'ORGANIZER', 'Choosing Host Events sets active role to ORGANIZER');
+    assert(hostUser.role === 'ADMIN', 'Verified bootstrap admin cannot downgrade through preferred role');
 
     if (existingAdminBefore) {
       hostUser.role = existingAdminBefore.role;
@@ -509,6 +605,155 @@ async function runAllTests() {
   } finally {
     payServer.close();
     db.users.delete(buyerId);
+  }
+
+  // TEST 12: Attendee roster access control and data isolation
+  console.log('\n12. RBAC TEST: Attendee Roster Ownership & Admin Access');
+  const rosterOwnerId = `usr_roster_owner_${Date.now()}`;
+  const rosterOtherId = `usr_roster_other_${Date.now()}`;
+  const rosterAdminId = `usr_roster_admin_${Date.now()}`;
+  const rosterEventId = `evt_roster_test_${Date.now()}`;
+  const rosterTicketId = `tkt_roster_test_${Date.now()}`;
+  const rosterNow = new Date().toISOString();
+  const rosterOwner = {
+    id: rosterOwnerId, name: 'Roster Owner', email: `roster-owner-${Date.now()}@example.com`,
+    role: 'ORGANIZER' as const, is_verified: true, created_at: rosterNow, updated_at: rosterNow,
+  };
+  const rosterOther = {
+    id: rosterOtherId, name: 'Other Organizer', email: `roster-other-${Date.now()}@example.com`,
+    role: 'ORGANIZER' as const, is_verified: true, created_at: rosterNow, updated_at: rosterNow,
+  };
+  const rosterAdmin = {
+    id: rosterAdminId, name: 'Roster Admin', email: `roster-admin-${Date.now()}@example.com`,
+    role: 'ADMIN' as const, is_verified: true, created_at: rosterNow, updated_at: rosterNow,
+  };
+  db.users.set(rosterOwnerId, rosterOwner);
+  db.users.set(rosterOtherId, rosterOther);
+  db.users.set(rosterAdminId, rosterAdmin);
+  db.organizers.set(`org_${rosterOwnerId}`, {
+    id: `org_${rosterOwnerId}`, user_id: rosterOwnerId, organization_name: 'Roster Owner Events',
+    is_verified: true, created_at: rosterNow,
+  });
+  const rosterBaseEvent = Array.from(db.events.values())[0];
+  if (rosterBaseEvent) {
+    db.events.set(rosterEventId, {
+      ...rosterBaseEvent, id: rosterEventId, organizer_id: `org_${rosterOwnerId}`,
+      title: 'Private Roster Test Event', slug: `private-roster-${Date.now()}`,
+    });
+  }
+  db.tickets.set(rosterTicketId, {
+    ...tkt, id: rosterTicketId, event_id: rosterEventId, ticket_number: `TKT-ROSTER-${Date.now()}`,
+    customer_name: 'Private Attendee', customer_email: 'private-attendee@example.com', created_at: rosterNow,
+  });
+  const rosterApp = express();
+  rosterApp.use('/api/events', eventRoutes);
+  const rosterServer = rosterApp.listen(0);
+  try {
+    const addr = rosterServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const ownerToken = AuthService.generateToken(rosterOwner);
+    const otherToken = AuthService.generateToken(rosterOther);
+    const adminToken = AuthService.generateToken(rosterAdmin);
+    const ownerRosterRes = await fetch(`${baseUrl}/api/events/${rosterEventId}/attendees`, {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    const ownerRoster = await ownerRosterRes.json();
+    assert(
+      ownerRosterRes.status === 200 && ownerRoster.some((a: any) => a.id === rosterTicketId && a.attendee_email === 'private-attendee@example.com'),
+      'Event owner can access attendee roster for their own event',
+    );
+    const otherRosterRes = await fetch(`${baseUrl}/api/events/${rosterEventId}/attendees`, {
+      headers: { Authorization: `Bearer ${otherToken}` },
+    });
+    assert(otherRosterRes.status === 403, 'Another organizer cannot access attendee PII');
+    const adminRosterRes = await fetch(`${baseUrl}/api/events/${rosterEventId}/attendees`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert(adminRosterRes.status === 200, 'Admin can access attendee roster for operational support');
+    const unauthRosterRes = await fetch(`${baseUrl}/api/events/${rosterEventId}/attendees`);
+    assert(unauthRosterRes.status === 401, 'Unauthenticated requests cannot access attendee roster');
+  } finally {
+    rosterServer.close();
+    db.users.delete(rosterOwnerId);
+    db.users.delete(rosterOtherId);
+    db.users.delete(rosterAdminId);
+    db.organizers.delete(`org_${rosterOwnerId}`);
+    db.events.delete(rosterEventId);
+    db.tickets.delete(rosterTicketId);
+  }
+
+  // TEST 13: Admin event monitoring and reversible moderation
+  console.log('\\n13. RBAC TEST: Admin Event Monitoring & Moderation');
+  const modAdminId = `usr_mod_admin_${Date.now()}`;
+  const modOtherId = `usr_mod_other_${Date.now()}`;
+  const modEventId = `evt_mod_test_${Date.now()}`;
+  const modNow = new Date().toISOString();
+  const modAdmin = {
+    id: modAdminId, name: 'Moderation Admin', email: `mod-admin-${Date.now()}@example.com`,
+    role: 'ADMIN' as const, is_verified: true, created_at: modNow, updated_at: modNow,
+  };
+  const modOther = {
+    id: modOtherId, name: 'Regular Customer', email: `mod-user-${Date.now()}@example.com`,
+    role: 'CUSTOMER' as const, is_verified: true, created_at: modNow, updated_at: modNow,
+  };
+  const modBaseEvent = Array.from(db.events.values())[0];
+  db.users.set(modAdminId, modAdmin);
+  db.users.set(modOtherId, modOther);
+  if (modBaseEvent) {
+    db.events.set(modEventId, {
+      ...modBaseEvent, id: modEventId, title: 'Moderation Test Event',
+      slug: `moderation-test-${Date.now()}`, status: 'PUBLISHED', is_published: true,
+    });
+  }
+  const modApp = express();
+  modApp.use(express.json());
+  modApp.use('/api/admin', adminRoutes);
+  const modServer = modApp.listen(0);
+  try {
+    const addr = modServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}/api/admin/events`;
+    const adminToken = AuthService.generateToken(modAdmin);
+    const otherToken = AuthService.generateToken(modOther);
+    const adminList = await fetch(baseUrl, { headers: { Authorization: `Bearer ${adminToken}` } });
+    const listedEvents = await adminList.json();
+    assert(adminList.status === 200 && listedEvents.some((event: any) => event.id === modEventId), 'Admin can monitor all events, including non-public events');
+    const forbiddenList = await fetch(baseUrl, { headers: { Authorization: `Bearer ${otherToken}` } });
+    assert(forbiddenList.status === 403, 'Non-admin cannot access admin event monitoring');
+    const unauthList = await fetch(baseUrl);
+    assert(unauthList.status === 401, 'Unauthenticated user cannot access admin event monitoring');
+
+    const disableRes = await fetch(`${baseUrl}/${modEventId}/moderation`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ action: 'disable', reason: 'Reported misleading event details.' }),
+    });
+    const disabled = await disableRes.json();
+    assert(disableRes.status === 200 && disabled.event.status === 'DRAFT' && disabled.event.is_published === false, 'Admin can disable a published event from public discovery');
+    assert(!db.getAllEvents({ publishedOnly: true }).some((event) => event.id === modEventId), 'Disabled event is excluded from public event discovery');
+
+    const restoreRes = await fetch(`${baseUrl}/${modEventId}/moderation`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ action: 'restore', reason: 'Report reviewed and resolved.', restore_status: 'PUBLISHED' }),
+    });
+    const restored = await restoreRes.json();
+    assert(restoreRes.status === 200 && restored.event.status === 'PUBLISHED' && restored.event.is_published === true, 'Admin can restore an event after review');
+
+    const invalidReasonRes = await fetch(`${baseUrl}/${modEventId}/moderation`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ action: 'disable', reason: 'bad' }),
+    });
+    assert(invalidReasonRes.status === 400, 'Moderation requires a meaningful reason');
+    const auditActions = Array.from(db.auditLogs.values()).filter((log) => log.entity_id === modEventId);
+    assert(auditActions.some((log) => log.action === 'ADMIN_EVENT_DISABLED') && auditActions.some((log) => log.action === 'ADMIN_EVENT_RESTORED'), 'Moderation actions are written to audit logs');
+  } finally {
+    modServer.close();
+    db.users.delete(modAdminId);
+    db.users.delete(modOtherId);
+    db.events.delete(modEventId);
   }
 
   console.log('----------------------------------------------------');
