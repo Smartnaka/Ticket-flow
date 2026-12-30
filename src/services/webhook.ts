@@ -126,9 +126,18 @@ export class WebhookService {
             providerName.toLowerCase() === 'flutterwave'
               ? Math.round(reportedAmount * 100)
               : Math.round(reportedAmount);
-          if (reportedKobo < order.total_kobo) {
-            throw new Error(`Underpayment detected: expected ${order.total_kobo} kobo, received ${reportedKobo} kobo`);
+          if (reportedKobo !== order.total_kobo) {
+            throw new Error(`Payment amount mismatch: expected exactly ${order.total_kobo} kobo, received ${reportedKobo} kobo`);
           }
+        }
+
+        const reportedCurrency = payload.data?.currency || payload.currency;
+        if (
+          typeof reportedCurrency === 'string' &&
+          reportedCurrency.trim() &&
+          reportedCurrency.toUpperCase() !== order.currency.toUpperCase()
+        ) {
+          throw new Error(`Payment currency mismatch: expected ${order.currency}, received ${reportedCurrency}`);
         }
 
         // Fulfill Order
