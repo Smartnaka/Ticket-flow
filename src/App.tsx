@@ -25,6 +25,7 @@ import { EventCard } from './components/EventCard';
 import { Navbar } from './components/Navbar';
 import { OrganizerCreateEventModal } from './components/OrganizerCreateEventModal';
 import { OrganizerScanner } from './components/OrganizerScanner';
+import { OrganizerTicketTierManager } from './components/OrganizerTicketTierManager';
 import { RefundModal } from './components/RefundModal';
 import { SandboxPaymentView } from './components/SandboxPaymentView';
 import { TicketCard } from './components/TicketCard';
@@ -123,6 +124,7 @@ export default function App() {
   const [createEventModalOpen, setCreateEventModalOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<OrganizerEventRow | null>(null);
   const [rosterEvent, setRosterEvent] = useState<{ id: string; title: string } | null>(null);
+  const [ticketTierEvent, setTicketTierEvent] = useState<OrganizerEventRow | null>(null);
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
@@ -1485,10 +1487,18 @@ export default function App() {
                                 </button>
                                 <button
                                   type="button"
+                                  onClick={() => setTicketTierEvent(evt)}
+                                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--text)] transition-colors hover:bg-[var(--bg)]"
+                                >
+                                  <Ticket className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Tickets</span>
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => {
                                     setEditingEvent(evt);
                                     setCreateEventModalOpen(true);
-                                  }}
+                                  }
                                   className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--text)] transition-colors hover:bg-[var(--bg)]"
                                 >
                                   <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1804,6 +1814,17 @@ export default function App() {
           if (currentView === 'organizer-dashboard') fetchOrganizerData();
         }}
       />
+
+      {ticketTierEvent && (
+        <OrganizerTicketTierManager
+          eventId={ticketTierEvent.id}
+          eventTitle={ticketTierEvent.title}
+          ticketTypes={ticketTierEvent.ticket_types || []}
+          token={userToken}
+          onClose={() => setTicketTierEvent(null)}
+          onSaved={() => fetchOrganizerData()}
+        />
+      )}
 
       <AttendeeRosterModal
         isOpen={Boolean(rosterEvent)}
