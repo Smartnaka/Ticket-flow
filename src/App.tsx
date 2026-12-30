@@ -11,6 +11,7 @@ import {
   Receipt,
   RefreshCw,
   Search,
+  ShieldCheck,
   Ticket,
   Trash2,
   Users,
@@ -115,6 +116,11 @@ export default function App() {
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
 
+  const [adminEvents, setAdminEvents] = useState<any[]>([]);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminError, setAdminError] = useState('');
+  const [adminActionId, setAdminActionId] = useState<string | null>(null);
+
   const [organizerAnalytics, setOrganizerAnalytics] = useState<any | null>(null);
   const [organizerEvents, setOrganizerEvents] = useState<OrganizerEventRow[]>([]);
   const [organizerError, setOrganizerError] = useState('');
@@ -189,7 +195,7 @@ export default function App() {
           throw new Error(data?.error || 'Could not sync Google session');
         }
         if (cancelled) return;
-        const normalizedRole: UserRole = data.user.role === 'ORGANIZER' ? 'ORGANIZER' : 'CUSTOMER';
+        const normalizedRole: UserRole = data.user.role === 'ADMIN' ? 'ADMIN' : data.user.role === 'ORGANIZER' ? 'ORGANIZER' : 'CUSTOMER';
         setUser({ ...(data.user as User), role: normalizedRole });
         setUserToken(idToken);
         setRole(normalizedRole);
@@ -277,6 +283,57 @@ export default function App() {
     }
   }, [userToken, handleAuthExpired]);
 
+  const fetchAdminEvents = useCallback(async () => {
+    if (!userToken || role !== 'ADMIN') return;
+    setAdminLoading(true);
+    setAdminError('');
+    try {
+      const res = await fetch('/api/admin/events', {
+        headers: { Authorization: `Bearer ${userToken}` },
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 401) {
+        handleAuthExpired('Your admin session expired. Sign in again.');
+        return;
+      }
+      if (!res.ok) throw new Error(data?.error || 'Could not load platform events.');
+      setAdminEvents(Array.isArray(data) ? data : []);
+    } catch (err: any) {
+      setAdminError(err?.message || 'Could not load platform events.');
+    } finally {
+      setAdminLoading(false);
+    }
+  }, [userToken, role, handleAuthExpired]);
+
+  const moderateAdminEvent = async (event: any) => {
+    const action = event.status === 'DRAFT' && !event.is_published ? 'restore' : 'disable';
+    const reason = window.prompt(action === 'disable'
+      ? 'Why are you disabling this event? (10–500 characters)'
+      : 'Why are you restoring this event? (10–500 characters)');
+    if (reason === null) return;
+    if (reason.trim().length < 10 || reason.trim().length > 500) {
+      setAdminError('Enter a moderation reason between 10 and 500 characters.');
+      return;
+    }
+    setAdminActionId(event.id);
+    setAdminError('');
+    try {
+      const res = await fetch(`/api/admin/events/${encodeURIComponent(event.id)}/moderation`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+        body: JSON.stringify({ action, reason: reason.trim(), ...(action === 'restore' ? { restore_status: 'PUBLISHED' } : {}) }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || 'Moderation action failed.');
+      await fetchAdminEvents();
+      setGlobalNotice({ type: 'success', message: action === 'disable' ? 'Event removed from public discovery.' : 'Event restored to public discovery.' });
+    } catch (err: any) {
+      setAdminError(err?.message || 'Moderation action failed.');
+    } finally {
+      setAdminActionId(null);
+    }
+  };
+
   const fetchOrganizerData = useCallback(async () => {
     if (!userToken) {
       setOrganizerAnalytics(null);
@@ -330,7 +387,10 @@ export default function App() {
     if (currentView === 'organizer-dashboard') {
       fetchOrganizerData();
     }
-  }, [currentView, role, fetchMyTickets, fetchMyOrders, fetchOrganizerData]);
+    if (currentView === 'admin-dashboard' && role === 'ADMIN') {
+      fetchAdminEvents();
+    }
+  }, [currentView, role, fetchMyTickets, fetchMyOrders, fetchOrganizerData, fetchAdminEvents]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -363,7 +423,7 @@ export default function App() {
   }, [authReady, firebaseUser, getIdToken]);
 
   const handleAuthSuccess = (userData: User, token: string) => {
-    const normalizedRole: UserRole = userData.role === 'ORGANIZER' ? 'ORGANIZER' : 'CUSTOMER';
+    const normalizedRole: UserRole = userData.role === 'ADMIN' ? 'ADMIN' : userData.role === 'ORGANIZER' ? 'ORGANIZER' : 'CUSTOMER';
     setUser({ ...userData, role: normalizedRole });
     setUserToken(token);
     setRole(normalizedRole);
@@ -378,7 +438,7 @@ export default function App() {
     }
 
     setResumeCheckoutAfterAuth(false);
-    setCurrentView(normalizedRole === 'ORGANIZER' ? 'organizer-dashboard' : 'events');
+    setCurrentView(normalizedRole === 'ADMIN' ? 'admin-dashboard' : normalizedRole === 'ORGANIZER' ? 'organizer-dashboard' : 'events');
   };
 
   const handleLogout = async () => {
@@ -1612,6 +1672,81 @@ export default function App() {
                   </div>
                 </section>
               )}
+          </div>
+        )}
+
+        {/* ADMIN OPERATIONS */}
+        {currentView === 'admin-dashboard' && role === 'ADMIN' && (
+          <div className="animate-view-enter mx-auto max-w-7xl space-y-8 px-4 py-10 sm:px-6 lg:px-8">
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--accent)]">
+                  <ShieldCheck className="h-4 w-4" aria-hidden="true" /> Platform operations
+                </div>
+                <h1 className="font-display text-3xl font-bold tracking-tight text-[var(--text)]">Event monitoring</h1>
+                <p className="text-sm text-[var(--text-muted)]">Review every event and respond to reports or suspicious activity. Organizers can still publish without approval.</p>
+              </div>
+              <button type="button" onClick={fetchAdminEvents} disabled={adminLoading}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-[var(--radius-md)] border border-[var(--line)] px-4 py-2 text-sm font-semibold text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-50">
+                <RefreshCw className={`h-4 w-4 ${adminLoading ? 'animate-spin' : ''}`} /> Refresh
+              </button>
+            </div>
+            {adminError && <div role="alert" className="rounded-[var(--radius-md)] bg-[var(--danger-soft)] p-4 text-sm text-[var(--danger)]">{adminError}</div>}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {[
+                ['All events', adminEvents.length],
+                ['Published', adminEvents.filter((e) => e.is_published && e.status === 'PUBLISHED').length],
+                ['Unpublished', adminEvents.filter((e) => !e.is_published).length],
+                ['Paid orders', adminEvents.reduce((sum, e) => sum + (e.paid_order_count || 0), 0)],
+              ].map(([label, value]) => (
+                <div key={label} className="rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] p-5">
+                  <p className="text-xs font-medium text-[var(--text-muted)]">{label}</p>
+                  <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-[var(--text)]">{value}</p>
+                </div>
+              ))}
+            </div>
+            <section className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)]">
+              <div className="border-b border-[var(--line)] px-5 py-4">
+                <h2 className="font-display text-lg font-bold text-[var(--text)]">All platform events</h2>
+              </div>
+              {adminLoading && adminEvents.length === 0 ? (
+                <p className="p-8 text-sm text-[var(--text-muted)]">Loading events…</p>
+              ) : adminEvents.length === 0 ? (
+                <p className="p-8 text-sm text-[var(--text-muted)]">No events found.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[900px] text-left text-sm">
+                    <thead className="border-b border-[var(--line)] bg-[var(--surface-alt)] text-xs text-[var(--text-muted)]">
+                      <tr><th className="px-4 py-3">Event</th><th className="p-3">Organizer</th><th className="p-3">Status</th><th className="p-3">Tickets sold</th><th className="p-3">Orders</th><th className="p-3 text-right">Revenue</th><th className="px-4 py-3 text-right">Moderation</th></tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--line)]">
+                      {adminEvents.map((event) => {
+                        const disabled = event.status === 'DRAFT' && !event.is_published;
+                        const locked = event.status === 'CANCELLED' || event.status === 'COMPLETED';
+                        return (
+                          <tr key={event.id} className="align-top hover:bg-[var(--bg)]/50">
+                            <td className="px-4 py-4"><p className="font-semibold text-[var(--text)]">{event.title}</p><p className="mt-1 text-xs text-[var(--text-muted)]">{event.city} · {new Date(event.start_date).toLocaleDateString('en-NG')}</p></td>
+                            <td className="p-3 text-[var(--text-muted)]">{event.organizer_name || event.organizer_id}</td>
+                            <td className="p-3"><span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-semibold text-[var(--text)]">{event.status}{!event.is_published ? ' · Hidden' : ''}</span></td>
+                            <td className="p-3 font-mono tabular-nums">{event.sold_count || 0}</td>
+                            <td className="p-3 font-mono tabular-nums">{event.order_count || 0}</td>
+                            <td className="p-3 text-right font-mono tabular-nums">₦{((event.revenue_kobo || 0) / 100).toLocaleString()}</td>
+                            <td className="px-4 py-3 text-right">
+                              <button type="button" disabled={locked || adminActionId === event.id || (!disabled && event.status === 'DRAFT')}
+                                onClick={() => moderateAdminEvent(event)}
+                                className={`min-h-[36px] rounded-[var(--radius-sm)] px-3 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${disabled ? 'bg-[var(--success-soft)] text-[var(--success)]' : 'bg-[var(--danger-soft)] text-[var(--danger)]'}`}>
+                                {adminActionId === event.id ? 'Saving…' : disabled ? 'Restore' : 'Disable'}
+                              </button>
+                              {locked && <span className="ml-2 text-xs text-[var(--text-muted)]">Final status</span>}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
           </div>
         )}
 
