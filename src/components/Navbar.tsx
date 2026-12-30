@@ -54,6 +54,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'events', label: 'Events', visible: true },
     { id: 'my-tickets', label: 'My tickets', visible: Boolean(user) && currentRole === 'CUSTOMER' },
     { id: 'organizer-dashboard', label: 'Host Studio', visible: currentRole === 'ORGANIZER' },
+    { id: 'admin-dashboard', label: 'Admin', visible: currentRole === 'ADMIN' },
   ].filter((item) => item.visible);
 
   return (
@@ -99,13 +100,13 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="hidden shrink-0 items-center gap-3 md:flex">
           {user ? (
             <>
-              <button
+              {currentRole !== 'ADMIN' && <button
                 type="button"
                 onClick={() => onRoleSwitch(currentRole === 'CUSTOMER' ? 'ORGANIZER' : 'CUSTOMER')}
                 className="min-h-[40px] whitespace-nowrap rounded-[var(--radius-md)] border border-[var(--line)] bg-[var(--surface)] px-3.5 py-1.5 text-sm font-medium text-[var(--text)] transition-colors duration-150 hover:border-[var(--line-strong)] hover:bg-[var(--bg)]"
               >
                 {currentRole === 'CUSTOMER' ? 'Host events' : 'Attend events'}
-              </button>
+              </button>}
               <span className="max-w-36 truncate whitespace-nowrap text-sm font-medium text-[var(--text-muted)]">
                 {user.name}
               </span>
@@ -163,7 +164,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </button>
               );
             })}
-            {user && (
+            {user && currentRole !== 'ADMIN' && (
               <button
                 type="button"
                 onClick={() => {
