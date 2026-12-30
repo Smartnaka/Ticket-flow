@@ -1,0 +1,29 @@
+name: TicketFlow CI
+
+on:
+  push:
+    branches:
+      - feature/simplified-user-flow
+  pull_request:
+    branches:
+      - main
+      - feature/simplified-user-flow
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm install
+      - name: TypeScript check
+        run: npm run lint
+      - name: Test suite
+        run: npm test
+      - name: Production build
+        run: npm run build
