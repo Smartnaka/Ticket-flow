@@ -46,7 +46,7 @@ async function startServer() {
     res.header('X-Content-Type-Options', 'nosniff');
     res.header('X-Frame-Options', 'SAMEORIGIN');
     res.header('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.header('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
     if (process.env.NODE_ENV === 'production') {
       res.header('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
     }
