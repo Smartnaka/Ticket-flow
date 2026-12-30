@@ -1498,7 +1498,7 @@ export default function App() {
                                   onClick={() => {
                                     setEditingEvent(evt);
                                     setCreateEventModalOpen(true);
-                                  }
+                                  }}
                                   className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--text)] transition-colors hover:bg-[var(--bg)]"
                                 >
                                   <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
