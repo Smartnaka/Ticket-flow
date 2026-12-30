@@ -336,6 +336,13 @@ router.get('/verify/:reference', requireAppOrFirebaseAuth, async (req: Authentic
     return res.json({ status: order.status, order, tickets: [] });
   }
 
+  // Do not fulfil an order after its reservation has expired. A late successful
+  // gateway payment must be handled as an exception, not issued against released inventory.
+  if (expireOrderIfStale(order.id)) {
+    const expiredOrder = db.getOrderById(order.id)!;
+    return res.json({ status: expiredOrder.status, order: expiredOrder, tickets: [] });
+  }
+
   // Pick the provider used on the latest payment record for this order, falling back to default
   const latestPayment = Array.from(db.payments.values())
     .filter((p) => p.order_id === order.id)
@@ -347,9 +354,12 @@ router.get('/verify/:reference', requireAppOrFirebaseAuth, async (req: Authentic
     const verifyRes = await provider.verifyPayment(reference);
 
     if (verifyRes.status === 'SUCCESSFUL') {
-      const amountMatches = verifyRes.amount_kobo >= order.total_kobo;
+      // The gateway must confirm the exact amount and currency for this order.
+      // Accepting an overpayment can hide a reference mix-up or tampered transaction.
+      const amountMatches = verifyRes.amount_kobo === order.total_kobo;
       const currencyMatches =
-        !verifyRes.currency || verifyRes.currency.toUpperCase() === order.currency.toUpperCase();
+        typeof verifyRes.currency === 'string' &&
+        verifyRes.currency.toUpperCase() === order.currency.toUpperCase();
 
       if (!amountMatches || !currencyMatches) {
         db.addAuditLog({
