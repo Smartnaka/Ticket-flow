@@ -2,7 +2,6 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock,
-  CreditCard,
   Loader2,
   Lock,
   RefreshCw,
@@ -27,25 +26,37 @@ interface CheckoutModalProps {
   onRefreshToken?: () => Promise<string | null>;
   onRequireAuth?: () => void;
   onOrderComplete?: (order: Order) => void;
-  onOpenSandboxPayment?: (order: Order, provider: string) => void;
 }
 
 type CheckoutStep = 'details' | 'reserved' | 'expired' | 'confirmed';
-type PaymentProviderId = 'paystack' | 'flutterwave' | 'bachs';
+type PaymentProviderId = 'paystack' | 'bachs';
 
 interface ProviderOption {
   id: PaymentProviderId;
   label: string;
   description: string;
+  logo_url: string;
   configured: boolean;
   available: boolean;
-  mode: 'live' | 'sandbox' | 'unavailable';
 }
 
 const DEFAULT_PROVIDERS: ProviderOption[] = [
-  { id: 'paystack', label: 'Paystack', description: 'Cards, transfer and USSD', configured: false, available: true, mode: 'sandbox' },
-  { id: 'flutterwave', label: 'Flutterwave', description: 'Cards, mobile money and bank', configured: false, available: true, mode: 'sandbox' },
-  { id: 'bachs', label: 'Bachs.io', description: 'Collections and transfers', configured: false, available: true, mode: 'sandbox' },
+  {
+    id: 'paystack',
+    label: 'Paystack',
+    description: 'Cards, bank transfer and USSD',
+    logo_url: '/images/paystack-logo.png',
+    configured: false,
+    available: false,
+  },
+  {
+    id: 'bachs',
+    label: 'Bachs.io',
+    description: 'Hosted checkout and transfers',
+    logo_url: '/images/bachs-logo.svg',
+    configured: false,
+    available: false,
+  },
 ];
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -74,6 +85,30 @@ function formatCountdown(secondsLeft: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+const ProviderLogo: React.FC<{ provider: ProviderOption }> = ({ provider }) => {
+  if (provider.id === 'paystack') {
+    return (
+      <img
+        src="/images/paystack-logo.png"
+        alt="Paystack"
+        className="h-5 w-auto max-w-[132px] object-contain object-left"
+      />
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-2">
+      <img
+        src="/images/bachs-logo.svg"
+        alt=""
+        className="h-6 w-6 shrink-0 rounded-[4px]"
+      />
+      <span className="font-display text-base font-bold leading-none text-[var(--text)]">
+        Bachs.io
+      </span>
+    </span>
+  );
+};
+
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   isOpen,
   onClose,
@@ -84,7 +119,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onRefreshToken,
   onRequireAuth,
   onOrderComplete,
-  onOpenSandboxPayment,
 }) => {
   const [step, setStep] = useState<CheckoutStep>('details');
   const [customerName, setCustomerName] = useState('');
@@ -92,12 +126,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [customerPhone, setCustomerPhone] = useState('');
   const [providerOptions, setProviderOptions] = useState<ProviderOption[]>(DEFAULT_PROVIDERS);
   const [provider, setProvider] = useState<PaymentProviderId>('paystack');
-  const [isSandboxMode, setIsSandboxMode] = useState(false);
+  const [providersLoaded, setProvidersLoaded] = useState(false);
 
   const [busyAction, setBusyAction] = useState<'reserving' | 'initializing' | 'cancelling' | null>(null);
   const [error, setError] = useState('');
 
-  // Persisted reservation state for idempotent retry & cancellation
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => createIdempotencyKey());
   const [reservedOrder, setReservedOrder] = useState<Order | null>(null);
   const [reservedSelectionSig, setReservedSelectionSig] = useState<string>('');
@@ -136,12 +169,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         const data = await res.json().catch(() => null);
         if (cancelled || !res.ok || !Array.isArray(data?.providers)) return;
         setProviderOptions(data.providers);
-        setIsSandboxMode(Boolean(data.sandbox_mode));
-        if (data.default_provider) {
-          setProvider(data.default_provider as PaymentProviderId);
+        if (data.default_provider === 'paystack' || data.default_provider === 'bachs') {
+          setProvider(data.default_provider);
         }
       } catch {
-        // Keep defaults
+        // Keep safe defaults
+      } finally {
+        if (!cancelled) setProvidersLoaded(true);
       }
     })();
     return () => {
@@ -224,6 +258,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const displayProcessingFeeKobo = reservedOrder ? reservedOrder.processing_fee_kobo : previewProcessingFeeKobo;
   const displayTotalKobo = reservedOrder ? reservedOrder.total_kobo : previewTotalKobo;
   const isFreeOrder = displayTotalKobo === 0;
+  const anyProviderConfigured = providerOptions.some((p) => p.configured);
+  const selectedProviderMeta = providerOptions.find((p) => p.id === provider) || providerOptions[0];
+  const selectedProviderLabel = selectedProviderMeta?.label || 'Paystack';
 
   const buildAuthHeaders = async () => {
     const freshToken = (onRefreshToken ? await onRefreshToken() : null) || authToken;
@@ -286,7 +323,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         setStep('reserved');
         setError(
           payData.error ||
-            'Your tickets are reserved, but payment could not be initialized. Retry or choose another gateway.',
+            'Your tickets are reserved, but payment could not be initialized. Retry or choose the other provider.',
         );
         return;
       }
@@ -294,26 +331,21 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       if (!isSafeHttpUrl(payData.authorization_url)) {
         setAuthorizationUrl(null);
         setStep('reserved');
-        setError('Payment gateway returned an invalid checkout URL. Try another gateway.');
-        return;
-      }
-
-      if (payData.provider_mode === 'sandbox' && onOpenSandboxPayment) {
-        setBusyAction(null);
-        onClose();
-        onOpenSandboxPayment(order, payData.provider || selectedProvider);
+        setError('Payment provider returned an invalid checkout URL. Try again or switch provider.');
         return;
       }
 
       setAuthorizationUrl(payData.authorization_url);
       setStep('reserved');
+      // Redirect straight to the live provider hosted checkout
+      window.location.assign(payData.authorization_url);
     } catch (err: any) {
       if (!mountedRef.current || attemptSeqRef.current !== attemptId) return;
       setAuthorizationUrl(null);
       setStep('reserved');
       setError(
         err?.message ||
-          'Network error while contacting payment gateway. Your tickets remain reserved until the timer expires.',
+          'Network error while contacting payment provider. Your tickets remain reserved until the timer expires.',
       );
     } finally {
       if (mountedRef.current && attemptSeqRef.current === attemptId) {
@@ -333,6 +365,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
     if (selectedTickets.length === 0) {
       setError('Select at least one ticket before continuing.');
+      return;
+    }
+
+    if (!isFreeOrder && !selectedProviderMeta?.configured) {
+      setError(
+        `${selectedProviderLabel} API key is not configured on the server yet. Add ${
+          provider === 'bachs' ? 'BACHS_SECRET_KEY' : 'PAYSTACK_SECRET_KEY'
+        } in environment variables to enable live checkout.`,
+      );
       return;
     }
 
@@ -612,7 +653,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           </div>
         )}
 
-        {/* Details & Payment Gateway */}
+        {/* Details & Live Payment Provider Picker */}
         {step === 'details' && (
           <>
             {!isAuthenticated ? (
@@ -685,55 +726,62 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
                 {!isFreeOrder && (
                   <fieldset className="space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <legend className="text-sm font-semibold text-[var(--text)]">
-                        Payment provider
-                      </legend>
-                      {isSandboxMode && (
-                        <span className="rounded-[var(--radius-sm)] bg-[var(--info-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--info)]">
-                          Test mode
-                        </span>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      {providerOptions.map((gw) => (
-                        <button
-                          key={gw.id}
-                          type="button"
-                          aria-pressed={provider === gw.id}
-                          disabled={isBusy || !gw.available}
-                          onClick={() => setProvider(gw.id)}
-                          className={`flex min-h-[64px] items-start justify-between gap-2 rounded-[var(--radius-md)] border p-3 text-left transition-colors duration-150 disabled:opacity-45 ${
-                            provider === gw.id
-                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text)]'
-                              : 'border-[var(--line)] bg-[var(--surface)] text-[var(--text-muted)] hover:border-[var(--line-strong)] hover:text-[var(--text)]'
-                          }`}
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex items-center gap-1.5">
-                              <CreditCard className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" aria-hidden="true" />
-                              <span className="text-sm font-semibold text-[var(--text)]">{gw.label}</span>
+                    <legend className="text-sm font-semibold text-[var(--text)]">
+                      Payment provider
+                    </legend>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {providerOptions.map((gw) => {
+                        const selected = provider === gw.id;
+                        return (
+                          <button
+                            key={gw.id}
+                            type="button"
+                            aria-pressed={selected}
+                            disabled={isBusy}
+                            onClick={() => {
+                              setProvider(gw.id);
+                              setError('');
+                            }}
+                            className={`flex min-h-[78px] flex-col justify-between gap-2 rounded-[var(--radius-md)] border p-3.5 text-left transition-colors duration-150 disabled:opacity-50 ${
+                              selected
+                                ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                                : 'border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <ProviderLogo provider={gw} />
+                              {selected && (
+                                <ShieldCheck
+                                  className="h-4 w-4 shrink-0 text-[var(--accent)]"
+                                  aria-hidden="true"
+                                />
+                              )}
                             </div>
-                            <span className="block text-xs text-[var(--text-muted)]">
-                              {gw.mode === 'live'
-                                ? gw.description
-                                : gw.mode === 'sandbox'
-                                ? 'Test checkout'
-                                : 'Not configured'}
+                            <span className="text-xs text-[var(--text-muted)]">
+                              {gw.configured ? gw.description : 'API key not set on server'}
                             </span>
-                          </div>
-                          {provider === gw.id && (
-                            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
-                          )}
-                        </button>
-                      ))}
+                          </button>
+                        );
+                      })}
                     </div>
+
+                    {providersLoaded && !anyProviderConfigured && (
+                      <p className="rounded-[var(--radius-md)] bg-[var(--info-soft)] p-3 text-xs leading-relaxed text-[var(--info)]">
+                        Set <code className="font-mono font-semibold">PAYSTACK_SECRET_KEY</code> or{' '}
+                        <code className="font-mono font-semibold">BACHS_SECRET_KEY</code> on the
+                        server to enable live payments.
+                      </p>
+                    )}
                   </fieldset>
                 )}
 
                 <button
                   type="submit"
-                  disabled={isBusy || selectedTickets.length === 0}
+                  disabled={
+                    isBusy ||
+                    selectedTickets.length === 0 ||
+                    (!isFreeOrder && providersLoaded && !selectedProviderMeta?.configured)
+                  }
                   className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[var(--radius-md)] bg-[var(--accent)] px-4 py-3 text-sm font-semibold text-[var(--accent-ink)] transition-colors duration-150 hover:bg-[var(--accent-hover)] disabled:opacity-50"
                 >
                   {busyAction === 'reserving' ? (
@@ -744,14 +792,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   ) : busyAction === 'initializing' ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                      <span>Preparing {provider} checkout...</span>
+                      <span>Connecting to {selectedProviderLabel}...</span>
                     </>
                   ) : isFreeOrder ? (
                     <span>Complete free registration</span>
                   ) : (
                     <>
                       <Lock className="h-4 w-4" aria-hidden="true" />
-                      <span>Reserve and pay ₦{(displayTotalKobo / 100).toLocaleString()}</span>
+                      <span>
+                        Pay ₦{(displayTotalKobo / 100).toLocaleString()} with {selectedProviderLabel}
+                      </span>
                     </>
                   )}
                 </button>
@@ -782,23 +832,26 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             {!authorizationUrl && (
               <fieldset className="space-y-2">
                 <legend className="text-sm font-semibold text-[var(--text)]">
-                  Try another provider
+                  Payment provider
                 </legend>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   {providerOptions.map((gw) => (
                     <button
                       key={gw.id}
                       type="button"
                       aria-pressed={provider === gw.id}
-                      disabled={isBusy || !gw.available}
+                      disabled={isBusy}
                       onClick={() => setProvider(gw.id)}
-                      className={`min-h-[44px] rounded-[var(--radius-md)] border px-3 py-2 text-sm font-semibold transition-colors disabled:opacity-45 ${
+                      className={`flex min-h-[52px] items-center justify-between gap-2 rounded-[var(--radius-md)] border px-3.5 py-2 text-left transition-colors disabled:opacity-45 ${
                         provider === gw.id
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text)]'
-                          : 'border-[var(--line)] bg-[var(--surface)] text-[var(--text-muted)] hover:border-[var(--line-strong)] hover:text-[var(--text)]'
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                          : 'border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]'
                       }`}
                     >
-                      {gw.label}
+                      <ProviderLogo provider={gw} />
+                      {provider === gw.id && (
+                        <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+                      )}
                     </button>
                   ))}
                 </div>
@@ -815,25 +868,25 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 >
                   <Lock className="h-4 w-4" aria-hidden="true" />
                   <span>
-                    Continue to {provider} (₦{(displayTotalKobo / 100).toLocaleString()})
+                    Continue to {selectedProviderLabel} (₦{(displayTotalKobo / 100).toLocaleString()})
                   </span>
                 </button>
               ) : (
                 <button
                   type="button"
-                  disabled={isBusy}
+                  disabled={isBusy || !selectedProviderMeta?.configured}
                   onClick={handleRetryPaymentInit}
                   className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[var(--radius-md)] bg-[var(--accent)] px-4 py-3 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
                 >
                   {busyAction === 'initializing' ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                      <span>Initializing {provider}...</span>
+                      <span>Connecting to {selectedProviderLabel}...</span>
                     </>
                   ) : (
                     <>
                       <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                      <span>Retry with {provider}</span>
+                      <span>Retry with {selectedProviderLabel}</span>
                     </>
                   )}
                 </button>

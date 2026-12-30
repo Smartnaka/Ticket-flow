@@ -26,7 +26,6 @@ import { Navbar } from './components/Navbar';
 import { OrganizerCreateEventModal } from './components/OrganizerCreateEventModal';
 import { OrganizerScanner } from './components/OrganizerScanner';
 import { RefundModal } from './components/RefundModal';
-import { SandboxPaymentView } from './components/SandboxPaymentView';
 import { TicketCard } from './components/TicketCard';
 import { useAuth } from './context/AuthContext';
 import { Event, EventStatus, Order, Ticket as TicketTypeItem, User, UserRole } from './types';
@@ -91,7 +90,6 @@ export default function App() {
   const [currentView, setCurrentView] = useState('events');
   const [user, setUser] = useState<User | null>(null);
   const [userToken, setUserToken] = useState<string | null>(null);
-  const [sandboxPayment, setSandboxPayment] = useState<{ order: Order; provider: string } | null>(null);
 
   const [globalNotice, setGlobalNotice] = useState<{
     type: 'error' | 'info' | 'success';
@@ -138,7 +136,6 @@ export default function App() {
     localStorage.removeItem('tw_auth_token');
     setUser(null);
     setUserToken(null);
-    setSandboxPayment(null);
     setRole('CUSTOMER');
     setMyTickets([]);
     setMyOrders([]);
@@ -405,7 +402,6 @@ export default function App() {
       setUser(data.user);
       setUserToken(freshToken);
       setRole(data.user.role);
-      setSandboxPayment(null);
       setCheckoutModalOpen(false);
       setGlobalNotice({
         type: 'success',
@@ -1565,36 +1561,6 @@ export default function App() {
           </div>
         )}
 
-        {/* IN-APP SANDBOX TEST PAYMENT */}
-        {currentView === 'sandbox-payment' && sandboxPayment && (
-          <SandboxPaymentView
-            order={sandboxPayment.order}
-            provider={sandboxPayment.provider}
-            token={userToken}
-            onRefreshToken={getIdToken}
-            onAuthExpired={() => handleAuthExpired('Your session expired. Sign in again.')}
-            onSuccess={(_paidOrder, count) => {
-              setSandboxPayment(null);
-              setSelectedQuantities({});
-              fetchEvents();
-              fetchMyTickets();
-              fetchMyOrders();
-              setMyTicketsTab('tickets');
-              setGlobalNotice({
-                type: 'success',
-                message: `Payment confirmed. ${count} QR ${count === 1 ? 'pass is' : 'passes are'} ready in My tickets.`,
-              });
-              setCurrentView('my-tickets');
-            }}
-            onCancelled={(message) => {
-              setSandboxPayment(null);
-              fetchEvents();
-              setGlobalNotice({ type: 'info', message });
-              setCurrentView(activeEventDetail ? 'event-detail' : 'events');
-            }}
-          />
-        )}
-
         {/* PAYMENT STATUS CALLBACK */}
         {currentView === 'payment-status' && (
           <div className="animate-view-enter mx-auto my-16 max-w-md px-4">
@@ -1734,10 +1700,6 @@ export default function App() {
           onRequireAuth={() => {
             setCheckoutModalOpen(false);
             setAuthModalOpen(true);
-          }}
-          onOpenSandboxPayment={(order, prov) => {
-            setSandboxPayment({ order, provider: prov });
-            setCurrentView('sandbox-payment');
           }}
           onOrderComplete={() => {
             setSelectedQuantities({});

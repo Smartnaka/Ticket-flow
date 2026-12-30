@@ -74,7 +74,11 @@ export class WebhookService {
       const isSuccessEvent =
         eventType === 'charge.success' ||
         eventType === 'payment.successful' ||
-        eventType === 'collection.succeeded';
+        eventType === 'collection.succeeded' ||
+        (eventType === 'checkout.completed' &&
+          ['paid', 'succeeded', 'successful', 'accepted'].includes(
+            String(payload.data?.payment_status || payload.data?.status || '').toLowerCase()
+          ));
 
       const isFailedEvent =
         eventType === 'charge.failed' ||
@@ -82,7 +86,11 @@ export class WebhookService {
         eventType === 'collection.failed';
 
       if (isSuccessEvent) {
-        const reference = payload.data?.reference || payload.reference || payload.tx_ref || payload.data?.custom_reference;
+        const reference =
+          payload.data?.metadata?.reference ||
+          payload.data?.reference ||
+          payload.reference ||
+          payload.data?.custom_reference;
         if (!reference) throw new Error('Missing payment reference in payload');
 
         const order = db.getOrderByReference(reference);
@@ -120,12 +128,12 @@ export class WebhookService {
         }
 
         // Verify payment amount when provided by the gateway payload
-        const reportedAmount = Number(payload.data?.amount ?? payload.amount);
-        if (Number.isFinite(reportedAmount) && reportedAmount > 0) {
-          const reportedKobo =
-            providerName.toLowerCase() === 'flutterwave'
-              ? Math.round(reportedAmount * 100)
-              : Math.round(reportedAmount);
+        const rawAmount = payload.data?.amount ?? payload.amount ?? payload.data?.amount_total;
+        const reportedKobo =
+          typeof rawAmount === 'string' && rawAmount.includes('.')
+            ? Math.round(Number.parseFloat(rawAmount) * 100)
+            : Math.round(Number(rawAmount));
+        if (Number.isFinite(reportedKobo) && reportedKobo > 0) {
           if (reportedKobo < order.total_kobo) {
             throw new Error(`Underpayment detected: expected ${order.total_kobo} kobo, received ${reportedKobo} kobo`);
           }
