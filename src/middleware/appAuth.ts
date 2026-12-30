@@ -41,14 +41,18 @@ export function syncFirebaseUserToDb(
   if (user) {
     let changed = false;
 
-    if (preferredRole === 'CUSTOMER' || preferredRole === 'ORGANIZER') {
+    // A verified bootstrap-admin identity is authoritative. Client role
+    // preferences must never downgrade or replace this server-assigned role.
+    if (firebaseUser.isAdmin) {
+      if (user.role !== 'ADMIN') {
+        user.role = 'ADMIN';
+        changed = true;
+      }
+    } else if (user.role !== 'ADMIN' && (preferredRole === 'CUSTOMER' || preferredRole === 'ORGANIZER')) {
       if (user.role !== preferredRole) {
         user.role = preferredRole;
         changed = true;
       }
-    } else if (user.role === 'ADMIN') {
-      user.role = 'CUSTOMER';
-      changed = true;
     }
 
     if (!user.name && firebaseUser.name) {
