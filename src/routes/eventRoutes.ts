@@ -302,34 +302,81 @@ router.patch('/:id', async (req: Request, res: Response) => {
     Object.entries(req.body || {}).filter(([key]) => allowedFields.includes(key))
   );
 
+  if (Object.keys(updates).length === 0) {
+    return res.status(400).json({ error: 'No valid event fields were provided' });
+  }
+
+  const textFields = ['title', 'description', 'cover_image', 'location', 'venue', 'city', 'country', 'category'];
+  for (const field of textFields) {
+    if (updates[field] !== undefined && typeof updates[field] !== 'string') {
+      return res.status(400).json({ error: `${field} must be a string` });
+    }
+  }
+  for (const field of ['title', 'description', 'location', 'venue', 'city', 'country', 'category']) {
+    if (updates[field] !== undefined && !updates[field].trim()) {
+      return res.status(400).json({ error: `${field} cannot be empty` });
+    }
+  }
+
   if (updates.status !== undefined) {
     if (!VALID_EVENT_STATUSES.includes(updates.status)) {
       return res.status(400).json({ error: `Invalid status. Must be one of: ${VALID_EVENT_STATUSES.join(', ')}` });
     }
     updates.is_published = updates.status === 'PUBLISHED';
   } else if (updates.is_published !== undefined) {
-    updates.is_published = Boolean(updates.is_published);
+    if (typeof updates.is_published !== 'boolean') {
+      return res.status(400).json({ error: 'is_published must be a boolean' });
+    }
     updates.status = updates.is_published ? 'PUBLISHED' : 'DRAFT';
   }
 
   const nextStart = updates.start_date ?? event.start_date;
   const nextEnd = updates.end_date ?? event.end_date;
   if (updates.start_date !== undefined || updates.end_date !== undefined) {
-    if (Number.isNaN(Date.parse(nextStart)) || Number.isNaN(Date.parse(nextEnd)) || new Date(nextEnd) <= new Date(nextStart)) {
+    if (typeof nextStart !== 'string' || typeof nextEnd !== 'string' ||
+        !Number.isFinite(Date.parse(nextStart)) || !Number.isFinite(Date.parse(nextEnd)) ||
+        new Date(nextEnd) <= new Date(nextStart)) {
       return res.status(400).json({ error: 'Event dates must be valid and end_date must be after start_date' });
+    }
+  }
+
+  for (const field of ['ticket_sales_start', 'ticket_sales_end']) {
+    if (updates[field] !== undefined &&
+        (typeof updates[field] !== 'string' || !Number.isFinite(Date.parse(updates[field])))) {
+      return res.status(400).json({ error: `${field} must be a valid date` });
+    }
+  }
+
+  if (updates.ticket_sales_start !== undefined || updates.ticket_sales_end !== undefined) {
+    const salesStart = updates.ticket_sales_start ?? event.ticket_sales_start;
+    const salesEnd = updates.ticket_sales_end ?? event.ticket_sales_end;
+    if (new Date(salesEnd) <= new Date(salesStart)) {
+      return res.status(400).json({ error: 'ticket_sales_end must be after ticket_sales_start' });
     }
   }
 
   if (updates.max_capacity !== undefined) {
     const cap = Number(updates.max_capacity);
-    if (!Number.isInteger(cap) || cap < 1) {
-      return res.status(400).json({ error: 'max_capacity must be a positive whole number' });
+    const eventTicketTypes = Array.from(db.ticketTypes.values()).filter((tt) => tt.event_id === event.id);
+    const committedTickets = eventTicketTypes.reduce((sum, tt) => sum + tt.quantity_sold + tt.quantity_reserved, 0);
+    if (!Number.isSafeInteger(cap) || cap < 1 || cap < committedTickets) {
+      return res.status(400).json({ error: 'max_capacity must be a positive whole number and cannot be lower than sold and reserved tickets' });
     }
     updates.max_capacity = cap;
   }
 
-  if (updates.title !== undefined && String(updates.title).trim().length < 2) {
-    return res.status(400).json({ error: 'Event title must be at least 2 characters' });
+  if (updates.title !== undefined) {
+    const title = updates.title.trim();
+    if (title.length < 2) {
+      return res.status(400).json({ error: 'Event title must be at least 2 characters' });
+    }
+    const nextSlug = slugify(title);
+    const slugOwner = db.getEventBySlug(nextSlug);
+    if (slugOwner && slugOwner.id !== event.id) {
+      return res.status(409).json({ error: 'An event with a similar title already exists' });
+    }
+    updates.title = title;
+    updates.slug = nextSlug;
   }
 
   Object.assign(event, updates, { updated_at: new Date().toISOString() });
