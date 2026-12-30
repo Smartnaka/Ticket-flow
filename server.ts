@@ -4,6 +4,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/database';
 
+import adminRoutes from './src/routes/adminRoutes';
 import analyticsRoutes from './src/routes/analyticsRoutes';
 import authRoutes from './src/routes/authRoutes';
 import checkoutRoutes from './src/routes/checkoutRoutes';
@@ -78,6 +79,7 @@ async function startServer() {
 
   // API Route Mounting with Rate Limiting
   app.use('/api/auth', authRateLimiter, authRoutes);
+  app.use('/api/admin', adminRoutes);
   app.use('/api/events', eventRoutes);
   app.use('/api/checkout', checkoutRateLimiter, checkoutRoutes);
   app.use('/api/payments', paymentRateLimiter, paymentRoutes);
