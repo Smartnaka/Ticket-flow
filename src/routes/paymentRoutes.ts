@@ -228,8 +228,18 @@ router.post('/sandbox/complete', requireAppOrFirebaseAuth, async (req: Authentic
   }
 
   if (order.status === 'PAID') {
-    const existingTickets = Array.from(db.tickets.values()).filter((t) => t.order_id === order.id);
-    return res.json({ status: 'PAID', order, tickets: existingTickets, provider_mode: 'sandbox' });
+    try {
+      const tickets = await TicketService.generateTicketsForOrder(order.id);
+      return res.json({ status: 'PAID', fulfillment_status: 'COMPLETE', order, tickets, provider_mode: 'sandbox' });
+    } catch (err: any) {
+      console.error('Paid sandbox order ticket fulfilment retry failed:', err);
+      return res.status(503).json({
+        status: 'PAID',
+        fulfillment_status: 'PENDING',
+        error: 'Payment was received, but ticket generation is still pending. Please retry shortly.',
+        order_id: order.id,
+      });
+    }
   }
 
   if (expireOrderIfStale(order.id)) {
@@ -328,8 +338,18 @@ router.get('/verify/:reference', requireAppOrFirebaseAuth, async (req: Authentic
   }
 
   if (order.status === 'PAID') {
-    const tickets = Array.from(db.tickets.values()).filter((t) => t.order_id === order.id);
-    return res.json({ status: 'PAID', order, tickets });
+    try {
+      const tickets = await TicketService.generateTicketsForOrder(order.id);
+      return res.json({ status: 'PAID', fulfillment_status: 'COMPLETE', order, tickets });
+    } catch (err: any) {
+      console.error('Paid order ticket fulfilment retry failed:', err);
+      return res.status(503).json({
+        status: 'PAID',
+        fulfillment_status: 'PENDING',
+        error: 'Payment was received, but ticket generation is still pending. Please retry shortly.',
+        order_id: order.id,
+      });
+    }
   }
 
   if (order.status === 'CANCELLED' || order.status === 'REFUNDED' || order.status === 'EXPIRED') {
