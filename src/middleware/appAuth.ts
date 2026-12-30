@@ -73,7 +73,7 @@ export function syncFirebaseUserToDb(
     return user;
   }
 
-  const assignedRole = preferredRole === 'ORGANIZER' ? 'ORGANIZER' : 'CUSTOMER';
+  const assignedRole = firebaseUser.isAdmin ? 'ADMIN' : preferredRole === 'ORGANIZER' ? 'ORGANIZER' : 'CUSTOMER';
 
   const displayName = (
     firebaseUser.name ||
