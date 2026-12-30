@@ -52,7 +52,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const items = [
     { id: 'events', label: 'Events', visible: true },
-    { id: 'my-tickets', label: 'My tickets', visible: Boolean(user) },
+    { id: 'my-tickets', label: 'My tickets', visible: Boolean(user) && currentRole === 'CUSTOMER' },
     { id: 'organizer-dashboard', label: 'Host Studio', visible: currentRole === 'ORGANIZER' },
   ].filter((item) => item.visible);
 
