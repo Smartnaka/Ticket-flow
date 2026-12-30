@@ -1,5 +1,5 @@
 import jsQR from 'jsqr';
-import { Camera, CameraOff, CheckCircle, QrCode, Search, ShieldAlert, XCircle } from 'lucide-react';
+import { Camera, CameraOff, CheckCircle2, Search, ShieldAlert, XCircle } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 interface OrganizerScannerProps {
@@ -69,7 +69,7 @@ export const OrganizerScanner: React.FC<OrganizerScannerProps> = ({ token, onAut
           onAuthExpired?.();
           setScanResult({
             success: false,
-            message: 'Your session expired. Please sign in again.',
+            message: 'Your session expired. Sign in again to keep scanning.',
           });
           return;
         }
@@ -153,7 +153,7 @@ export const OrganizerScanner: React.FC<OrganizerScannerProps> = ({ token, onAut
   const startCamera = async () => {
     setCameraError('');
     if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Camera access is not supported in this browser. Use manual ticket entry below.');
+      setCameraError('Camera access is not available in this browser. Enter ticket numbers manually below.');
       return;
     }
 
@@ -168,123 +168,132 @@ export const OrganizerScanner: React.FC<OrganizerScannerProps> = ({ token, onAut
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           videoRef.current.play().catch(() => {
-            setCameraError('Could not start video preview. Tap Start Camera again or enter the code manually.');
+            setCameraError('Could not start camera preview. Try again or enter the code manually.');
           });
         }
       });
     } catch (err: any) {
       stopCamera();
       if (err?.name === 'NotAllowedError') {
-        setCameraError('Camera permission was denied. Allow camera access in browser settings or enter ticket numbers manually.');
+        setCameraError('Camera permission denied. Enable camera access or enter ticket numbers manually.');
       } else if (err?.name === 'NotFoundError') {
-        setCameraError('No camera detected on this device. Use manual ticket entry below.');
+        setCameraError('No camera detected on this device. Enter ticket numbers manually.');
       } else {
-        setCameraError('Unable to open camera. Use manual ticket entry below.');
+        setCameraError('Unable to open camera. Enter ticket numbers manually.');
       }
     }
   };
 
   return (
-    <div className="space-y-6 rounded-xl border border-zinc-200 bg-white p-6 shadow-sm sm:p-8">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-4">
-        <div className="flex items-center space-x-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-teal-200 bg-teal-50 text-teal-700">
-            <QrCode className="h-5 w-5" />
-          </div>
-          <div>
-            <h2 className="text-xl font-bold text-zinc-950">Ticket Check-In Scanner</h2>
-            <p className="text-xs text-zinc-600">Use your device camera to scan QR passes or enter ticket numbers manually</p>
-          </div>
+    <section className="space-y-6 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] p-6 sm:p-8">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1">
+          <h2 className="font-display text-2xl font-bold text-[var(--text)]">
+            Door check-in scanner
+          </h2>
+          <p className="text-sm text-[var(--text-muted)]">
+            Scan guest QR passes with your camera or type a ticket number below.
+          </p>
         </div>
 
         <button
           type="button"
           onClick={cameraActive ? stopCamera : startCamera}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition ${
+          className={`inline-flex min-h-[44px] items-center gap-2 rounded-[var(--radius-md)] px-4 py-2 text-sm font-semibold transition-colors duration-150 ${
             cameraActive
-              ? 'border border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100'
-              : 'bg-teal-700 text-white hover:bg-teal-800'
+              ? 'bg-[var(--danger-soft)] text-[var(--danger)] hover:opacity-90'
+              : 'bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]'
           }`}
         >
-          {cameraActive ? <CameraOff className="h-4 w-4" /> : <Camera className="h-4 w-4" />}
-          <span>{cameraActive ? 'Stop Camera' : 'Start Camera'}</span>
+          {cameraActive ? (
+            <CameraOff className="h-4 w-4" aria-hidden="true" />
+          ) : (
+            <Camera className="h-4 w-4" aria-hidden="true" />
+          )}
+          <span>{cameraActive ? 'Stop camera' : 'Start camera'}</span>
         </button>
       </div>
 
-      {/* Camera error banner */}
       {cameraError && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800">
+        <div
+          role="alert"
+          className="rounded-[var(--radius-md)] bg-[var(--danger-soft)] px-4 py-3 text-sm font-medium text-[var(--danger)]"
+        >
           {cameraError}
         </div>
       )}
 
-      {/* Live Camera Viewport */}
       {cameraActive && (
-        <div className="relative mx-auto max-w-md overflow-hidden rounded-xl border border-zinc-200 bg-zinc-950">
+        <div className="relative mx-auto max-w-md overflow-hidden rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--text)]">
           <video ref={videoRef} playsInline muted className="aspect-square w-full object-cover" />
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-10">
-            <div className="h-full w-full rounded-xl border-2 border-teal-400/90 shadow-[0_0_0_9999px_rgba(9,9,11,0.35)]" />
+            <div className="h-full w-full rounded-[var(--radius-md)] border-2 border-white/90" />
           </div>
-          <p className="absolute bottom-3 left-0 right-0 text-center text-xs font-medium text-white drop-shadow">
-            Hold the attendee QR code steady inside the frame
+          <p className="bg-[#0C1421]/85 px-4 py-2.5 text-center text-sm font-medium text-white">
+            Hold the QR code steady inside the frame
           </p>
         </div>
       )}
       <canvas ref={canvasRef} className="hidden" />
 
-      {/* Manual Input Search Box */}
-      <div className="space-y-2.5">
-        <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-700">
-          Manual Code / Ticket Number
+      <div className="space-y-2">
+        <label
+          htmlFor="manual-ticket-code"
+          className="block text-sm font-medium text-[var(--text)]"
+        >
+          Ticket number or QR payload
         </label>
-        <div className="flex flex-col gap-2 sm:flex-row">
+        <div className="flex flex-col gap-2.5 sm:flex-row">
           <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3.5 top-3.5 h-4 w-4 text-zinc-500" />
+            <Search
+              className="pointer-events-none absolute left-3.5 top-3.5 h-4 w-4 text-[var(--text-muted)]"
+              aria-hidden="true"
+            />
             <input
+              id="manual-ticket-code"
               type="text"
               value={manualCode}
               onChange={(e) => setManualCode(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleScanSubmit(manualCode)}
-              placeholder="e.g. TKT-2026-REG-99128 or QR payload"
-              className="w-full rounded-lg border border-zinc-200 bg-zinc-50 py-3 pl-10 pr-4 font-mono text-sm text-zinc-950 placeholder:text-zinc-500 focus:border-teal-600 focus:bg-white focus:outline-none"
+              placeholder="TKT-2026-REG-99128"
+              className="min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--line-strong)] bg-[var(--surface)] py-2.5 pl-10 pr-4 font-mono text-sm text-[var(--text)] placeholder:text-[var(--text-muted)]"
             />
           </div>
           <button
             type="button"
             onClick={() => handleScanSubmit(manualCode)}
             disabled={loading || !manualCode.trim() || !token}
-            className="rounded-lg bg-teal-700 px-5 py-3 text-sm font-semibold text-white transition hover:bg-teal-800 disabled:opacity-50"
+            className="min-h-[44px] rounded-[var(--radius-md)] bg-[var(--accent)] px-6 py-2.5 text-sm font-semibold text-[var(--accent-ink)] transition-colors duration-150 hover:bg-[var(--accent-hover)] disabled:opacity-50"
           >
             {loading ? 'Checking...' : 'Validate'}
           </button>
         </div>
       </div>
 
-      {/* Scan Feedback Banner */}
       {scanResult && (
         <div
-          className={`flex items-start space-x-4 rounded-lg border p-5 transition-all duration-200 ${
+          role="status"
+          className={`flex items-start gap-3.5 rounded-[var(--radius-md)] p-5 transition-colors duration-150 ${
             scanResult.success
-              ? 'border-teal-200 bg-teal-50 text-teal-900'
-              : 'border-rose-200 bg-rose-50 text-rose-900'
+              ? 'bg-[var(--success-soft)] text-[var(--success)]'
+              : 'bg-[var(--danger-soft)] text-[var(--danger)]'
           }`}
         >
           {scanResult.success ? (
-            <CheckCircle className="mt-0.5 h-7 w-7 flex-shrink-0 text-teal-700" />
+            <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0" aria-hidden="true" />
           ) : (
-            <XCircle className="mt-0.5 h-7 w-7 flex-shrink-0 text-rose-700" />
+            <XCircle className="mt-0.5 h-6 w-6 shrink-0" aria-hidden="true" />
           )}
           <div className="space-y-1">
-            <h4 className="text-base font-bold">{scanResult.message}</h4>
+            <h3 className="font-display text-lg font-bold text-[var(--text)]">{scanResult.message}</h3>
             {scanResult.ticket && (
-              <div className="space-y-0.5 font-mono text-xs text-zinc-700">
+              <div className="space-y-0.5 text-sm text-[var(--text)]">
                 <p>
-                  Pass Type:{' '}
-                  <span className="font-semibold text-zinc-950">{scanResult.ticket.ticket_type_name}</span>
+                  Pass: <span className="font-semibold">{scanResult.ticket.ticket_type_name}</span>
                 </p>
                 <p>
                   Holder:{' '}
-                  <span className="font-semibold text-zinc-950">
+                  <span className="font-semibold">
                     {scanResult.ticket.attendee_name || scanResult.ticket.customer_name}
                   </span>{' '}
                   ({scanResult.ticket.attendee_email || scanResult.ticket.customer_email})
@@ -295,37 +304,41 @@ export const OrganizerScanner: React.FC<OrganizerScannerProps> = ({ token, onAut
         </div>
       )}
 
-      {/* Recent Scan History Log */}
       {recentScans.length > 0 && (
-        <div className="space-y-3 border-t border-zinc-200 pt-4">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-700">
-            Recent Gate Activity
-          </h3>
-          <div className="max-h-52 space-y-2 overflow-y-auto pr-1">
-            {recentScans.map((s, idx) => (
-              <div
-                key={idx}
-                className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs"
-              >
-                <div className="flex min-w-0 items-center space-x-2">
-                  {s.result.success ? (
-                    <CheckCircle className="h-4 w-4 flex-shrink-0 text-teal-700" />
-                  ) : (
-                    <ShieldAlert className="h-4 w-4 flex-shrink-0 text-rose-700" />
-                  )}
-                  <span className="truncate font-mono text-zinc-800">{s.code}</span>
-                </div>
-                <div className="flex flex-shrink-0 items-center space-x-3 text-zinc-600">
-                  <span className="tabular-nums">{s.timestamp}</span>
-                  <span className={`font-semibold ${s.result.success ? 'text-teal-800' : 'text-rose-800'}`}>
-                    {s.result.success ? 'VALID' : 'REJECTED'}
-                  </span>
-                </div>
-              </div>
-            ))}
+        <div className="space-y-3 pt-2">
+          <h3 className="font-display text-lg font-semibold text-[var(--text)]">Recent scans</h3>
+          <div className="max-h-56 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--line)]">
+            <table className="w-full text-left text-sm">
+              <tbody className="divide-y divide-[var(--line)]">
+                {recentScans.map((s, idx) => (
+                  <tr key={idx}>
+                    <td className="px-3.5 py-2.5">
+                      <div className="flex items-center gap-2">
+                        {s.result.success ? (
+                          <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--success)]" aria-hidden="true" />
+                        ) : (
+                          <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--danger)]" aria-hidden="true" />
+                        )}
+                        <span className="truncate font-mono text-xs text-[var(--text)]">{s.code}</span>
+                      </div>
+                    </td>
+                    <td className="px-3.5 py-2.5 text-right font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                      {s.timestamp}
+                    </td>
+                    <td
+                      className={`px-3.5 py-2.5 text-right text-xs font-semibold ${
+                        s.result.success ? 'text-[var(--success)]' : 'text-[var(--danger)]'
+                      }`}
+                    >
+                      {s.result.success ? 'Valid' : 'Rejected'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
-    </div>
+    </section>
   );
 };

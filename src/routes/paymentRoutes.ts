@@ -3,7 +3,13 @@ import { db } from '../db/database';
 import { requireAppOrFirebaseAuth } from '../middleware/appAuth';
 import { AuthenticatedRequest } from '../middleware/firebaseAuth';
 import { EmailService } from '../services/email';
-import { getPaymentProvider } from '../services/payment/factory';
+import {
+  getAvailableProviders,
+  getPaymentProvider,
+  isProviderConfigured,
+  isSandboxCheckoutAllowed,
+  normalizeProviderId,
+} from '../services/payment/factory';
 import { TicketService } from '../services/ticket';
 import { Payment } from '../types';
 
@@ -11,15 +17,42 @@ const router = Router();
 
 const ALLOWED_PROVIDERS = new Set(['paystack', 'flutterwave', 'bachs', 'bachs.io']);
 
-function isTrustedCallbackUrl(candidate: unknown, appUrl: string): candidate is string {
+function isTrustedCallbackUrl(candidate: unknown, trustedOrigins: string[]): candidate is string {
   if (typeof candidate !== 'string') return false;
   try {
     const parsed = new URL(candidate);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    const allowed = new URL(appUrl);
-    return parsed.origin === allowed.origin;
+    return trustedOrigins.includes(parsed.origin);
   } catch {
     return false;
+  }
+}
+
+function getTrustedOrigins(req: AuthenticatedRequest): string[] {
+  const candidates = [
+    process.env.APP_URL,
+    req.get('origin'),
+    req.get('host') ? `${req.protocol}://${req.get('host')}` : undefined,
+    req.get('x-forwarded-host')
+      ? `${req.get('x-forwarded-proto') || req.protocol}://${req.get('x-forwarded-host')}`
+      : undefined,
+  ];
+  const origins = new Set<string>();
+  for (const c of candidates) {
+    if (!c) continue;
+    try {
+      origins.add(new URL(c).origin);
+    } catch {
+      // Ignore malformed origin header
+    }
+  }
+  return Array.from(origins);
+}
+
+function releaseOrderInventory(orderId: string) {
+  const items = db.orderItems.get(orderId) || [];
+  for (const item of items) {
+    db.releaseTicketReservation(item.ticket_type_id, item.quantity);
   }
 }
 
@@ -47,7 +80,12 @@ function expireOrderIfStale(orderId: string): boolean {
   return false;
 }
 
-// POST /api/payments/initialize (Order owner or Admin only)
+// GET /api/payments/providers (Public metadata — never exposes API keys)
+router.get('/providers', (_req, res: Response) => {
+  res.json(getAvailableProviders());
+});
+
+// POST /api/payments/initialize (Order owner only)
 router.post('/initialize', requireAppOrFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
   const user = req.verifiedUser!;
   const { order_id, provider_name, callback_url } = req.body;
@@ -90,13 +128,17 @@ router.post('/initialize', requireAppOrFirebaseAuth, async (req: AuthenticatedRe
     return res.status(400).json({ error: 'Unsupported payment provider selected.' });
   }
 
-  const provider = getPaymentProvider(normalizedProvider || undefined);
-  const appBaseUrl = process.env.APP_URL || `${req.protocol}://${req.get('host') || 'localhost:3000'}`;
+  const providerId = normalizeProviderId(normalizedProvider || undefined);
+  const provider = getPaymentProvider(providerId);
+  const providerConfigured = isProviderConfigured(providerId);
+  const providerMode: 'live' | 'sandbox' = providerConfigured ? 'live' : 'sandbox';
+  const trustedOrigins = getTrustedOrigins(req);
+  const fallbackBaseUrl = (trustedOrigins[0] || process.env.APP_URL || 'http://localhost:3000').replace(/\/$/, '');
 
   try {
-    const safeCallback = isTrustedCallbackUrl(callback_url, appBaseUrl)
+    const safeCallback = isTrustedCallbackUrl(callback_url, trustedOrigins)
       ? callback_url
-      : `${appBaseUrl.replace(/\/$/, '')}/?ref=${encodeURIComponent(order.payment_reference)}`;
+      : `${fallbackBaseUrl}/?ref=${encodeURIComponent(order.payment_reference)}`;
 
     const initResponse = await provider.initializePayment({
       order_id: order.id,
@@ -130,13 +172,14 @@ router.post('/initialize', requireAppOrFirebaseAuth, async (req: AuthenticatedRe
       action: 'PAYMENT_INITIALIZED',
       entity_type: 'PAYMENT',
       entity_id: paymentRecord.id,
-      details_json: JSON.stringify({ provider: provider.name, reference: order.payment_reference }),
+      details_json: JSON.stringify({ provider: provider.name, mode: providerMode, reference: order.payment_reference }),
     });
 
     res.json({
       authorization_url: initResponse.authorization_url,
       reference: order.payment_reference,
       provider: provider.name,
+      provider_mode: providerMode,
       expires_at: order.expires_at,
     });
   } catch (err: any) {
@@ -146,6 +189,121 @@ router.post('/initialize', requireAppOrFirebaseAuth, async (req: AuthenticatedRe
       expires_at: order.expires_at,
     });
   }
+});
+
+// POST /api/payments/sandbox/complete (Dev-only test payment simulation when live keys are unset)
+router.post('/sandbox/complete', requireAppOrFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+  if (!isSandboxCheckoutAllowed()) {
+    return res.status(403).json({ error: 'Test checkout is disabled in production.' });
+  }
+
+  const user = req.verifiedUser!;
+  if (user.isAdmin) {
+    return res.status(403).json({ error: 'Admin accounts cannot complete ticket payments.' });
+  }
+
+  const reference = typeof req.body?.reference === 'string' ? req.body.reference.trim() : '';
+  const outcome = req.body?.outcome;
+  if (!reference || (outcome !== 'success' && outcome !== 'failed' && outcome !== 'cancel')) {
+    return res.status(400).json({ error: 'Valid reference and outcome (success | failed | cancel) are required.' });
+  }
+
+  const order = db.getOrderByReference(reference);
+  if (!order) {
+    return res.status(404).json({ error: 'Order not found.' });
+  }
+  if (order.customer_id !== user.uid) {
+    return res.status(403).json({ error: 'Access denied.' });
+  }
+
+  const latestPayment = Array.from(db.payments.values())
+    .filter((p) => p.order_id === order.id)
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+  const providerId = normalizeProviderId(req.body?.provider || latestPayment?.provider || undefined);
+
+  if (isProviderConfigured(providerId)) {
+    return res.status(403).json({
+      error: `Live ${providerId} credentials are configured; use the live payment gateway instead.`,
+    });
+  }
+
+  if (order.status === 'PAID') {
+    const existingTickets = Array.from(db.tickets.values()).filter((t) => t.order_id === order.id);
+    return res.json({ status: 'PAID', order, tickets: existingTickets, provider_mode: 'sandbox' });
+  }
+
+  if (expireOrderIfStale(order.id)) {
+    return res.status(409).json({ error: 'Your reservation expired and tickets were released. Please start again.' });
+  }
+
+  if (order.status !== 'PENDING') {
+    return res.status(409).json({ error: `Cannot update order in status ${order.status}.` });
+  }
+
+  if (outcome === 'failed' || outcome === 'cancel') {
+    order.status = 'CANCELLED';
+    order.updated_at = new Date().toISOString();
+    db.orders.set(order.id, order);
+    releaseOrderInventory(order.id);
+
+    for (const p of db.payments.values()) {
+      if (p.order_id === order.id || p.provider_reference === reference) {
+        p.status = 'FAILED';
+        p.updated_at = new Date().toISOString();
+        db.payments.set(p.id, p);
+      }
+    }
+
+    db.addAuditLog({
+      actor_id: user.uid,
+      actor_role: 'CUSTOMER',
+      action: outcome === 'cancel' ? 'SANDBOX_PAYMENT_CANCELLED' : 'SANDBOX_PAYMENT_FAILED',
+      entity_type: 'ORDER',
+      entity_id: order.id,
+      details_json: JSON.stringify({ provider: providerId, reference }),
+    });
+
+    return res.json({ status: 'CANCELLED', order, tickets: [], provider_mode: 'sandbox' });
+  }
+
+  // outcome === 'success'
+  order.status = 'PAID';
+  order.updated_at = new Date().toISOString();
+  db.orders.set(order.id, order);
+
+  for (const p of db.payments.values()) {
+    if (p.order_id === order.id || p.provider_reference === reference) {
+      p.status = 'SUCCESSFUL';
+      p.channel = `${providerId}_sandbox`;
+      p.updated_at = new Date().toISOString();
+      db.payments.set(p.id, p);
+    }
+  }
+
+  const tickets = await TicketService.generateTicketsForOrder(order.id);
+
+  try {
+    await EmailService.sendTicketConfirmationEmail(order.customer_email, {
+      orderId: order.id,
+      customerName: order.customer_name,
+      eventTitle: order.event_title || 'Event',
+      ticketCount: tickets.length,
+      totalAmountFormatted: `₦${(order.total_kobo / 100).toLocaleString()}`,
+    });
+  } catch (emailErr) {
+    console.error('Confirmation email failed after sandbox payment:', emailErr);
+  }
+
+  db.addAuditLog({
+    actor_id: user.uid,
+    actor_role: 'CUSTOMER',
+    action: 'SANDBOX_PAYMENT_COMPLETED',
+    entity_type: 'ORDER',
+    entity_id: order.id,
+    details_json: JSON.stringify({ provider: providerId, reference, ticketsGenerated: tickets.length }),
+  });
+
+  return res.json({ status: 'PAID', order, tickets, provider_mode: 'sandbox' });
 });
 
 // GET /api/payments/verify/:reference (Order owner, event organizer, or Admin only)

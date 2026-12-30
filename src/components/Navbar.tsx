@@ -1,4 +1,4 @@
-import { Calendar, LogOut, Menu, ShieldCheck, Ticket, User, X } from 'lucide-react';
+import { Menu, X } from 'lucide-react';
 import React, { useState } from 'react';
 import { UserRole } from '../types';
 
@@ -7,10 +7,32 @@ interface NavbarProps {
   currentView: string;
   onNavigate: (view: string) => void;
   onOpenAuthModal: () => void;
-  onRoleSwitch: (role: UserRole) => void;
+  onRoleSwitch: (role: 'CUSTOMER' | 'ORGANIZER') => void;
   user: any;
   onLogout: () => void;
 }
+
+const TicketMark: React.FC = () => (
+  <svg
+    className="h-6 w-6 shrink-0"
+    viewBox="0 0 32 32"
+    fill="none"
+    aria-hidden="true"
+  >
+    <rect x="2" y="7" width="28" height="18" rx="3" fill="var(--accent)" />
+    <circle cx="2" cy="16" r="3" fill="var(--surface)" />
+    <circle cx="30" cy="16" r="3" fill="var(--surface)" />
+    <line
+      x1="21"
+      y1="9.5"
+      x2="21"
+      y2="22.5"
+      stroke="var(--accent-soft)"
+      strokeWidth="1.5"
+      strokeDasharray="2 2"
+    />
+  </svg>
+);
 
 export const Navbar: React.FC<NavbarProps> = ({
   currentRole,
@@ -28,234 +50,156 @@ export const Navbar: React.FC<NavbarProps> = ({
     setMobileOpen(false);
   };
 
-  // Dedicated Admin Console header — completely separated from Attendee/Booking UI
-  if (user && currentRole === 'ADMIN') {
-    const adminItems = [
-      { id: 'admin-dashboard', label: 'Overview & Audit', icon: ShieldCheck },
-      { id: 'admin-events', label: 'Events Oversight', icon: Calendar },
-    ];
-
-    return (
-      <header className="sticky top-0 z-40 border-b border-slate-800 bg-slate-900 text-white">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
-          <button
-            onClick={() => select('admin-dashboard')}
-            className="flex items-center gap-2.5 text-left"
-            aria-label="TicketWave Admin Console home"
-          >
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500 text-slate-950">
-              <ShieldCheck className="h-4 w-4" />
-            </span>
-            <div className="leading-tight">
-              <span className="block text-sm font-semibold tracking-tight text-white">TicketWave</span>
-              <span className="block text-[10px] font-bold uppercase tracking-wider text-amber-400">
-                Admin Console
-              </span>
-            </div>
-          </button>
-
-          <nav className="hidden items-center gap-1 md:flex" aria-label="Admin navigation">
-            {adminItems.map(({ id, label, icon: Icon }) => {
-              const active = currentView === id;
-              return (
-                <button
-                  key={id}
-                  onClick={() => select(id)}
-                  className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition ${
-                    active ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
-                  }`}
-                >
-                  <Icon className="h-4 w-4" />
-                  {label}
-                </button>
-              );
-            })}
-          </nav>
-
-          <div className="hidden items-center gap-3 md:flex">
-            <div className="flex items-center gap-2 border-r border-slate-700 pr-3">
-              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-amber-500 text-xs font-bold text-slate-950">
-                {user.name?.charAt(0).toUpperCase() || 'A'}
-              </span>
-              <div className="max-w-32 leading-tight">
-                <span className="block truncate text-xs font-semibold text-white">{user.name}</span>
-                <span className="block text-[10px] font-semibold uppercase text-amber-400">Admin</span>
-              </div>
-            </div>
-            <button
-              onClick={onLogout}
-              className="inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white"
-            >
-              <LogOut className="h-4 w-4" />
-              Sign out
-            </button>
-          </div>
-
-          <button
-            onClick={() => setMobileOpen(!mobileOpen)}
-            className="rounded-md p-2 text-slate-200 hover:bg-slate-800 md:hidden"
-            aria-expanded={mobileOpen}
-            aria-label="Toggle admin menu"
-          >
-            {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-          </button>
-        </div>
-
-        {mobileOpen && (
-          <div className="border-t border-slate-800 bg-slate-900 px-4 py-3 md:hidden">
-            <nav className="grid gap-1" aria-label="Mobile admin navigation">
-              {adminItems.map(({ id, label, icon: Icon }) => (
-                <button
-                  key={id}
-                  onClick={() => select(id)}
-                  className={`flex items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm font-medium ${
-                    currentView === id ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-800/60'
-                  }`}
-                >
-                  <Icon className="h-4 w-4" />
-                  {label}
-                </button>
-              ))}
-            </nav>
-            <div className="mt-3 border-t border-slate-800 pt-3">
-              <button
-                onClick={() => {
-                  onLogout();
-                  setMobileOpen(false);
-                }}
-                className="w-full rounded-md border border-slate-700 px-3 py-2.5 text-sm font-medium text-slate-200 hover:bg-slate-800"
-              >
-                Sign out
-              </button>
-            </div>
-          </div>
-        )}
-      </header>
-    );
-  }
-
-  // Attendee & Organizer Marketplace header
   const items = [
-    { id: 'events', label: 'Events', visible: true, icon: Calendar },
-    { id: 'my-tickets', label: 'My tickets', visible: Boolean(user), icon: Ticket },
-    { id: 'organizer-dashboard', label: 'Organizer', visible: currentRole === 'ORGANIZER', icon: Calendar },
+    { id: 'events', label: 'Events', visible: true },
+    { id: 'my-tickets', label: 'My tickets', visible: Boolean(user) },
+    { id: 'organizer-dashboard', label: 'Host Studio', visible: currentRole === 'ORGANIZER' },
   ].filter((item) => item.visible);
 
   return (
-    <header className="sticky top-0 z-40 border-b border-zinc-200 bg-white">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
-        <button onClick={() => select('events')} className="flex items-center gap-2.5 text-left" aria-label="TicketWave home">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-700 text-white">
-            <Ticket className="h-4 w-4" />
+    <header className="sticky top-0 z-40 border-b border-[var(--line)] bg-[var(--surface)]">
+      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+        {/* Zone 1: Wordmark */}
+        <button
+          type="button"
+          onClick={() => select('events')}
+          className="flex min-h-[44px] shrink-0 items-center gap-2.5 whitespace-nowrap rounded-[var(--radius-sm)] pr-2 text-left transition-opacity hover:opacity-85"
+          aria-label="TicketWave home"
+        >
+          <TicketMark />
+          <span className="font-display text-lg font-bold tracking-tight text-[var(--text)]">
+            TicketWave
           </span>
-          <span className="text-base font-semibold tracking-tight text-zinc-950">TicketWave</span>
         </button>
 
+        {/* Zone 2: Primary navigation */}
         <nav className="hidden items-center gap-1 md:flex" aria-label="Primary navigation">
-          {items.map(({ id, label, icon: Icon }) => {
-            const active = currentView === id || (id === 'events' && currentView === 'event-detail');
+          {items.map(({ id, label }) => {
+            const active =
+              currentView === id || (id === 'events' && currentView === 'event-detail');
             return (
               <button
                 key={id}
+                type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => select(id)}
-                className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition ${
-                  active ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-950'
+                className={`min-h-[40px] whitespace-nowrap rounded-[var(--radius-sm)] px-3.5 py-2 text-sm font-medium transition-colors duration-150 ${
+                  active
+                    ? 'bg-[var(--surface-alt)] font-semibold text-[var(--text)]'
+                    : 'text-[var(--text-muted)] hover:bg-[var(--bg)] hover:text-[var(--text)]'
                 }`}
               >
-                <Icon className="h-4 w-4" />
                 {label}
               </button>
             );
           })}
         </nav>
 
-        <div className="hidden items-center gap-3 md:flex">
+        {/* Zone 3: Mode switch & account */}
+        <div className="hidden shrink-0 items-center gap-3 md:flex">
           {user ? (
             <>
-              {currentRole === 'CUSTOMER' && (
-                <button
-                  onClick={() => onRoleSwitch('ORGANIZER')}
-                  className="rounded-md border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 transition hover:bg-teal-100"
-                >
-                  Host events
-                </button>
-              )}
-              <div className="flex items-center gap-2 border-r border-zinc-200 pr-3">
-                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-teal-700 text-xs font-semibold text-white">
-                  {user.name?.charAt(0).toUpperCase() || 'U'}
-                </span>
-                <span className="max-w-28 truncate text-sm font-medium text-zinc-800">{user.name}</span>
-              </div>
               <button
+                type="button"
+                onClick={() => onRoleSwitch(currentRole === 'CUSTOMER' ? 'ORGANIZER' : 'CUSTOMER')}
+                className="min-h-[40px] whitespace-nowrap rounded-[var(--radius-md)] border border-[var(--line)] bg-[var(--surface)] px-3.5 py-1.5 text-sm font-medium text-[var(--text)] transition-colors duration-150 hover:border-[var(--line-strong)] hover:bg-[var(--bg)]"
+              >
+                {currentRole === 'CUSTOMER' ? 'Host events' : 'Attend events'}
+              </button>
+              <span className="max-w-36 truncate whitespace-nowrap text-sm font-medium text-[var(--text-muted)]">
+                {user.name}
+              </span>
+              <button
+                type="button"
                 onClick={onLogout}
-                className="rounded-md px-3 py-2 text-sm font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950"
+                className="min-h-[40px] whitespace-nowrap rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-medium text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg)] hover:text-[var(--text)]"
               >
                 Sign out
               </button>
             </>
           ) : (
             <button
+              type="button"
               onClick={onOpenAuthModal}
-              className="inline-flex items-center gap-2 rounded-md bg-teal-700 px-3.5 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+              className="min-h-[40px] whitespace-nowrap rounded-[var(--radius-md)] bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--accent-ink)] transition-colors duration-150 hover:bg-[var(--accent-hover)]"
             >
-              <User className="h-4 w-4" />
               Sign in
             </button>
           )}
         </div>
+
+        {/* Mobile menu trigger */}
         <button
+          type="button"
           onClick={() => setMobileOpen(!mobileOpen)}
-          className="rounded-md p-2 text-zinc-700 hover:bg-zinc-100 md:hidden"
+          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--radius-md)] text-[var(--text)] transition-colors hover:bg-[var(--bg)] md:hidden"
           aria-expanded={mobileOpen}
-          aria-label="Toggle menu"
+          aria-label="Toggle navigation menu"
         >
           {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
         </button>
       </div>
+
+      {/* Mobile menu */}
       {mobileOpen && (
-        <div className="border-t border-zinc-200 bg-white px-4 py-3 md:hidden">
+        <div className="border-t border-[var(--line)] bg-[var(--surface)] px-4 py-4 md:hidden">
           <nav className="grid gap-1" aria-label="Mobile navigation">
-            {items.map(({ id, label, icon: Icon }) => (
+            {items.map(({ id, label }) => {
+              const active =
+                currentView === id || (id === 'events' && currentView === 'event-detail');
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => select(id)}
+                  className={`flex min-h-[44px] items-center rounded-[var(--radius-sm)] px-3 py-2.5 text-left text-base font-medium transition-colors ${
+                    active
+                      ? 'bg-[var(--surface-alt)] font-semibold text-[var(--text)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--bg)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+            {user && (
               <button
-                key={id}
-                onClick={() => select(id)}
-                className="flex items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm font-medium text-zinc-700 hover:bg-zinc-100"
-              >
-                <Icon className="h-4 w-4" />
-                {label}
-              </button>
-            ))}
-            {user && currentRole === 'CUSTOMER' && (
-              <button
+                type="button"
                 onClick={() => {
-                  onRoleSwitch('ORGANIZER');
+                  onRoleSwitch(currentRole === 'CUSTOMER' ? 'ORGANIZER' : 'CUSTOMER');
                   setMobileOpen(false);
                 }}
-                className="flex items-center gap-3 rounded-md bg-teal-50 px-3 py-2.5 text-left text-sm font-semibold text-teal-800 hover:bg-teal-100"
+                className="flex min-h-[44px] items-center rounded-[var(--radius-sm)] px-3 py-2.5 text-left text-base font-semibold text-[var(--accent)] transition-colors hover:bg-[var(--accent-soft)]"
               >
-                <Calendar className="h-4 w-4" />
-                Host events
+                {currentRole === 'CUSTOMER' ? 'Switch to Host events' : 'Switch to Attend events'}
               </button>
             )}
           </nav>
-          <div className="mt-3 border-t border-zinc-200 pt-3">
+
+          <div className="mt-4 pt-3">
             {user ? (
-              <button
-                onClick={() => {
-                  onLogout();
-                  setMobileOpen(false);
-                }}
-                className="w-full rounded-md border border-zinc-300 px-3 py-2.5 text-sm font-medium text-zinc-700"
-              >
-                Sign out
-              </button>
+              <div className="space-y-2">
+                <p className="px-3 text-sm text-[var(--text-muted)]">Signed in as {user.name}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onLogout();
+                    setMobileOpen(false);
+                  }}
+                  className="min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 text-sm font-semibold text-[var(--text)] transition-colors hover:bg-[var(--bg)]"
+                >
+                  Sign out
+                </button>
+              </div>
             ) : (
               <button
+                type="button"
                 onClick={() => {
                   onOpenAuthModal();
                   setMobileOpen(false);
                 }}
-                className="w-full rounded-md bg-teal-700 px-3 py-2.5 text-sm font-semibold text-white"
+                className="min-h-[44px] w-full rounded-[var(--radius-md)] bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
               >
                 Sign in with Google
               </button>

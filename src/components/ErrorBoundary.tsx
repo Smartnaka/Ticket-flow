@@ -17,12 +17,12 @@ export class ErrorBoundary extends React.Component<Props, State> {
   };
 
   public static getDerivedStateFromError(error: Error): State {
-    let message = 'Something went wrong while loading this page.';
+    let message = 'This page could not finish loading. Reload to try again.';
     try {
       const parsed = JSON.parse(error.message);
       if (parsed?.error) {
         message = parsed.error.includes('permission')
-          ? 'You do not have permission to access this resource. Please sign in with the right account.'
+          ? 'You do not have permission to open this view. Sign in with the right account and try again.'
           : parsed.error;
       }
     } catch {
@@ -38,15 +38,15 @@ export class ErrorBoundary extends React.Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex items-center justify-center px-6 py-16">
-          <div className="tw-card max-w-md w-full p-8 space-y-4">
-            <h1 className="font-display text-xl font-bold tracking-tight text-[#0F172A]">
+        <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] px-6 py-16 text-[var(--text)]">
+          <div className="w-full max-w-md space-y-5 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] p-8">
+            <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--text)]">
               Unable to load this page
             </h1>
-            <p className="text-sm text-[#475569] leading-relaxed">{this.state.errorMessage}</p>
+            <p className="text-base leading-relaxed text-[var(--text-muted)]">{this.state.errorMessage}</p>
             <button
               onClick={() => window.location.reload()}
-              className="px-4 py-2 text-sm font-semibold bg-[#1D4ED8] hover:bg-[#1E40AF] text-white rounded-lg transition-colors cursor-pointer"
+              className="min-h-[44px] rounded-[var(--radius-md)] bg-[var(--accent)] px-5 py-2.5 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
             >
               Reload page
             </button>

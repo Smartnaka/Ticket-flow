@@ -212,22 +212,25 @@ router.post('/firebase-sync', async (req: Request, res: Response) => {
     return res.status(401).json({ error: 'Valid Google sign-in token required.' });
   }
 
-  const preferredRole = req.body?.preferred_role === 'ORGANIZER' ? 'ORGANIZER' : 'CUSTOMER';
+  const rawPref = req.body?.preferred_role;
+  const preferredRole =
+    rawPref === 'ORGANIZER' || rawPref === 'CUSTOMER' ? rawPref : undefined;
+
   const user = syncFirebaseUserToDb(firebaseUser, preferredRole);
 
   if (user.is_suspended) {
-    return res.status(403).json({ error: 'Your account has been suspended. Please contact platform admin.' });
+    return res.status(403).json({ error: 'Your account has been suspended.' });
   }
 
   const organizerProfile =
-    user.role === 'ORGANIZER' || user.role === 'ADMIN'
+    user.role === 'ORGANIZER'
       ? Array.from(db.organizers.values()).find((o) => o.user_id === user.id)
       : undefined;
 
   res.json({ user, organizerProfile });
 });
 
-// PATCH /api/auth/role (Allows a signed-in non-admin user to switch between CUSTOMER and ORGANIZER)
+// PATCH /api/auth/role (Switch between CUSTOMER and ORGANIZER)
 router.patch('/role', async (req: Request, res: Response) => {
   const user = await resolveRequestUser(req);
   if (!user) {
@@ -237,10 +240,6 @@ router.patch('/role', async (req: Request, res: Response) => {
   const nextRole = req.body?.role;
   if (nextRole !== 'CUSTOMER' && nextRole !== 'ORGANIZER') {
     return res.status(400).json({ error: 'Role must be CUSTOMER or ORGANIZER.' });
-  }
-
-  if (user.role === 'ADMIN') {
-    return res.json({ user, organizerProfile: ensureSqliteOrganizerProfile(user) });
   }
 
   user.role = nextRole;
@@ -269,7 +268,7 @@ router.get('/me', async (req: Request, res: Response) => {
   }
 
   let organizerProfile = undefined;
-  if (user.role === 'ORGANIZER' || user.role === 'ADMIN') {
+  if (user.role === 'ORGANIZER') {
     for (const org of db.organizers.values()) {
       if (org.user_id === user.id) {
         organizerProfile = org;

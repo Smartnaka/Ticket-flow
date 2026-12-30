@@ -1,5 +1,11 @@
 import crypto from 'crypto';
 import {
+  buildSandboxCheckoutUrl,
+  isSandboxCheckoutAllowed,
+  resolveProviderSecretKey,
+  resolveProviderWebhookSecret,
+} from './factory';
+import {
   InitializePaymentParams,
   InitializePaymentResponse,
   PaymentProvider,
@@ -10,20 +16,32 @@ import {
 
 export class PaystackSandboxProvider implements PaymentProvider {
   public name = 'paystack';
-  private secretKey: string;
-  private webhookSecret: string;
-  private appUrl: string;
 
-  constructor() {
-    this.secretKey = process.env.PAYMENT_SECRET_KEY || '';
-    this.webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET || '';
-    this.appUrl = process.env.APP_URL || 'http://localhost:3000';
+  private get secretKey(): string {
+    return resolveProviderSecretKey('paystack');
+  }
+
+  private get webhookSecret(): string {
+    return resolveProviderWebhookSecret('paystack');
+  }
+
+  private get appUrl(): string {
+    return process.env.APP_URL || 'http://localhost:3000';
   }
 
   public async initializePayment(params: InitializePaymentParams): Promise<InitializePaymentResponse> {
     if (!this.secretKey) {
+      if (isSandboxCheckoutAllowed()) {
+        return {
+          success: true,
+          authorization_url: buildSandboxCheckoutUrl(params.callback_url, params.reference, 'paystack'),
+          access_code: `sandbox_${params.reference}`,
+          reference: params.reference,
+          provider: this.name,
+        };
+      }
       throw new Error(
-        'Paystack Secret Key (PAYMENT_SECRET_KEY) is missing. Please enter your Paystack secret key in your environment variables.',
+        'Paystack is not configured on the server. Set PAYSTACK_SECRET_KEY or PAYMENT_SECRET_KEY to accept live payments.',
       );
     }
 
@@ -38,7 +56,7 @@ export class PaystackSandboxProvider implements PaymentProvider {
         email: customerEmail,
         amount: params.amount_kobo,
         reference: params.reference,
-        callback_url: params.callback_url || `${this.appUrl}/payment-status?ref=${params.reference}`,
+        callback_url: params.callback_url || `${this.appUrl}/?ref=${encodeURIComponent(params.reference)}`,
       }),
     });
 
@@ -60,13 +78,16 @@ export class PaystackSandboxProvider implements PaymentProvider {
     if (!this.secretKey) {
       return {
         success: false,
-        status: 'FAILED',
+        status: isSandboxCheckoutAllowed() ? 'PENDING' : 'FAILED',
         reference,
         amount_kobo: 0,
         currency: 'NGN',
-        channel: 'paystack',
+        channel: 'paystack_sandbox',
         paid_at: new Date().toISOString(),
-        raw_data: { error: 'PAYMENT_SECRET_KEY missing' },
+        raw_data: {
+          mode: isSandboxCheckoutAllowed() ? 'sandbox' : 'unconfigured',
+          error: isSandboxCheckoutAllowed() ? undefined : 'PAYSTACK_SECRET_KEY missing',
+        },
       };
     }
 
@@ -87,18 +108,17 @@ export class PaystackSandboxProvider implements PaymentProvider {
           paid_at: data.data.paid_at || new Date().toISOString(),
           raw_data: data.data,
         };
-      } else {
-        return {
-          success: false,
-          status: 'FAILED',
-          reference,
-          amount_kobo: 0,
-          currency: 'NGN',
-          channel: 'paystack',
-          paid_at: new Date().toISOString(),
-          raw_data: data,
-        };
       }
+      return {
+        success: false,
+        status: 'FAILED',
+        reference,
+        amount_kobo: 0,
+        currency: 'NGN',
+        channel: 'paystack',
+        paid_at: new Date().toISOString(),
+        raw_data: data,
+      };
     } catch (err: any) {
       return {
         success: false,
@@ -114,13 +134,35 @@ export class PaystackSandboxProvider implements PaymentProvider {
   }
 
   public async refundPayment(params: RefundPaymentParams): Promise<RefundPaymentResponse> {
+    if (!this.secretKey) {
+      if (isSandboxCheckoutAllowed()) {
+        return {
+          success: true,
+          refund_reference: `sandbox_ref_${Date.now()}`,
+          status: 'REFUNDED',
+          amount_kobo: params.amount_kobo,
+          raw_data: { mode: 'sandbox' },
+        };
+      }
+      throw new Error('Paystack secret key is not configured for refunds.');
+    }
+
     const response = await fetch('https://api.paystack.co/refund', {
-      method: 'POST', headers: { Authorization: `Bearer ${this.secretKey}`, 'Content-Type': 'application/json' },
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.secretKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ transaction: params.payment_reference, amount: params.amount_kobo }),
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.status) throw new Error(`Paystack refund failed: ${data.message || response.statusText}`);
-    return { success: true, refund_reference: data.data?.refund_reference || data.data?.id, status: data.data?.status === 'processed' ? 'REFUNDED' : 'PENDING', amount_kobo: params.amount_kobo, raw_data: data.data };
+    if (!response.ok || !data.status) {
+      throw new Error(`Paystack refund failed: ${data.message || response.statusText}`);
+    }
+    return {
+      success: true,
+      refund_reference: data.data?.refund_reference || data.data?.id,
+      status: data.data?.status === 'processed' ? 'REFUNDED' : 'PENDING',
+      amount_kobo: params.amount_kobo,
+      raw_data: data.data,
+    };
   }
 
   public verifyWebhookSignature(payloadRaw: string, signature: string): boolean {

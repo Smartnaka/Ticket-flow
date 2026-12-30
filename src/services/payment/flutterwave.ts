@@ -1,5 +1,11 @@
 import crypto from 'crypto';
 import {
+  buildSandboxCheckoutUrl,
+  isSandboxCheckoutAllowed,
+  resolveProviderSecretKey,
+  resolveProviderWebhookSecret,
+} from './factory';
+import {
   InitializePaymentParams,
   InitializePaymentResponse,
   PaymentProvider,
@@ -10,20 +16,32 @@ import {
 
 export class FlutterwaveSandboxProvider implements PaymentProvider {
   public name = 'flutterwave';
-  private secretKey: string;
-  private webhookSecret: string;
-  private appUrl: string;
 
-  constructor() {
-    this.secretKey = process.env.PAYMENT_SECRET_KEY || '';
-    this.webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET || '';
-    this.appUrl = process.env.APP_URL || 'http://localhost:3000';
+  private get secretKey(): string {
+    return resolveProviderSecretKey('flutterwave');
+  }
+
+  private get webhookSecret(): string {
+    return resolveProviderWebhookSecret('flutterwave');
+  }
+
+  private get appUrl(): string {
+    return process.env.APP_URL || 'http://localhost:3000';
   }
 
   public async initializePayment(params: InitializePaymentParams): Promise<InitializePaymentResponse> {
     if (!this.secretKey) {
+      if (isSandboxCheckoutAllowed()) {
+        return {
+          success: true,
+          authorization_url: buildSandboxCheckoutUrl(params.callback_url, params.reference, 'flutterwave'),
+          access_code: `sandbox_${params.reference}`,
+          reference: params.reference,
+          provider: this.name,
+        };
+      }
       throw new Error(
-        'Flutterwave Secret Key (PAYMENT_SECRET_KEY) is missing. Please enter your Flutterwave secret key in your environment variables.',
+        'Flutterwave is not configured on the server. Set FLUTTERWAVE_SECRET_KEY or PAYMENT_SECRET_KEY to accept live payments.',
       );
     }
 
@@ -40,7 +58,7 @@ export class FlutterwaveSandboxProvider implements PaymentProvider {
         tx_ref: params.reference,
         amount: params.amount_kobo / 100,
         currency: params.currency || 'NGN',
-        redirect_url: params.callback_url || `${this.appUrl}/payment-status?ref=${params.reference}`,
+        redirect_url: params.callback_url || `${this.appUrl}/?ref=${encodeURIComponent(params.reference)}`,
         customer: {
           email: customerEmail,
           name: customerName,
@@ -66,20 +84,26 @@ export class FlutterwaveSandboxProvider implements PaymentProvider {
     if (!this.secretKey) {
       return {
         success: false,
-        status: 'FAILED',
+        status: isSandboxCheckoutAllowed() ? 'PENDING' : 'FAILED',
         reference,
         amount_kobo: 0,
         currency: 'NGN',
-        channel: 'flutterwave',
+        channel: 'flutterwave_sandbox',
         paid_at: new Date().toISOString(),
-        raw_data: { error: 'PAYMENT_SECRET_KEY missing' },
+        raw_data: {
+          mode: isSandboxCheckoutAllowed() ? 'sandbox' : 'unconfigured',
+          error: isSandboxCheckoutAllowed() ? undefined : 'FLUTTERWAVE_SECRET_KEY missing',
+        },
       };
     }
 
     try {
-      const res = await fetch(`https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(reference)}`, {
-        headers: { Authorization: `Bearer ${this.secretKey}` },
-      });
+      const res = await fetch(
+        `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(reference)}`,
+        {
+          headers: { Authorization: `Bearer ${this.secretKey}` },
+        },
+      );
       const data = await res.json().catch(() => ({}));
 
       if (res.ok && data.status === 'success' && data.data?.status === 'successful') {
@@ -93,18 +117,17 @@ export class FlutterwaveSandboxProvider implements PaymentProvider {
           paid_at: data.data.created_at || new Date().toISOString(),
           raw_data: data.data,
         };
-      } else {
-        return {
-          success: false,
-          status: 'FAILED',
-          reference,
-          amount_kobo: 0,
-          currency: 'NGN',
-          channel: 'flutterwave',
-          paid_at: new Date().toISOString(),
-          raw_data: data,
-        };
       }
+      return {
+        success: false,
+        status: 'FAILED',
+        reference,
+        amount_kobo: 0,
+        currency: 'NGN',
+        channel: 'flutterwave',
+        paid_at: new Date().toISOString(),
+        raw_data: data,
+      };
     } catch (err: any) {
       return {
         success: false,
@@ -120,12 +143,23 @@ export class FlutterwaveSandboxProvider implements PaymentProvider {
   }
 
   public async refundPayment(params: RefundPaymentParams): Promise<RefundPaymentResponse> {
+    if (!this.secretKey && isSandboxCheckoutAllowed()) {
+      return {
+        success: true,
+        refund_reference: `sandbox_flw_ref_${Date.now()}`,
+        status: 'REFUNDED',
+        amount_kobo: params.amount_kobo,
+        raw_data: { mode: 'sandbox' },
+      };
+    }
     throw new Error('Flutterwave refunds require a provider transaction ID, which is not yet persisted for this provider.');
   }
 
-  public verifyWebhookSignature(payloadRaw: string, signature: string): boolean {
-    if (!signature) return false;
-    // Flutterwave secret verif-hash comparison
-    return signature === this.webhookSecret;
+  public verifyWebhookSignature(_payloadRaw: string, signature: string): boolean {
+    if (!signature || !this.webhookSecret) return false;
+    const sigBuffer = Buffer.from(signature, 'utf-8');
+    const expectedBuffer = Buffer.from(this.webhookSecret, 'utf-8');
+    if (sigBuffer.length !== expectedBuffer.length) return false;
+    return crypto.timingSafeEqual(sigBuffer, expectedBuffer);
   }
 }

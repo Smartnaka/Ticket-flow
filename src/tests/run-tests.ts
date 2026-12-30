@@ -3,6 +3,7 @@ import express from 'express';
 import { db } from '../db/database';
 import { syncFirebaseUserToDb } from '../middleware/appAuth';
 import checkoutRoutes from '../routes/checkoutRoutes';
+import paymentRoutes from '../routes/paymentRoutes';
 import { AuthService } from '../services/auth';
 import { EmailService } from '../services/email';
 import { PaystackSandboxProvider } from '../services/payment/paystack';
@@ -317,16 +318,33 @@ async function runAllTests() {
     assert(blockedEscalation.role === 'CUSTOMER', 'Non-admin user cannot self-escalate to ADMIN via preferredRole');
 
     const existingAdminBefore = db.getUserByEmail('adeotiisrael2022@gmail.com');
-    const syncedAdmin = syncFirebaseUserToDb({
+    const syncedUser = syncFirebaseUserToDb({
       uid: existingAdminBefore ? existingAdminBefore.id : testAdminUid,
       email: 'adeotiisrael2022@gmail.com',
       emailVerified: true,
       name: 'Israel Adeoti',
       isAdmin: true,
     });
-    assert(syncedAdmin.role === 'ADMIN', 'Verified bootstrap admin receives ADMIN role');
-    if (!existingAdminBefore) {
+    assert(syncedUser.role === 'CUSTOMER', 'Google sign-in defaults to CUSTOMER (no auto-redirect to Admin Console)');
+
+    const hostUser = syncFirebaseUserToDb(
+      {
+        uid: existingAdminBefore ? existingAdminBefore.id : testAdminUid,
+        email: 'adeotiisrael2022@gmail.com',
+        emailVerified: true,
+        name: 'Israel Adeoti',
+        isAdmin: true,
+      },
+      'ORGANIZER',
+    );
+    assert(hostUser.role === 'ORGANIZER', 'Choosing Host Events sets active role to ORGANIZER');
+
+    if (existingAdminBefore) {
+      hostUser.role = existingAdminBefore.role;
+      db.users.set(existingAdminBefore.id, hostUser);
+    } else {
       db.users.delete(testAdminUid);
+      db.organizers.delete(`org_${testAdminUid}`);
     }
   } finally {
     db.users.delete(testCustUid);
@@ -384,6 +402,103 @@ async function runAllTests() {
   } finally {
     testServer.close();
     db.users.delete(adminTestUserId);
+  }
+
+  // TEST 11: Payment providers discovery & dev sandbox checkout end-to-end
+  console.log('\n11. PAYMENT TEST: Providers Discovery & Dev Sandbox Checkout');
+  const buyerId = `usr_buyer_sb_${Date.now()}`;
+  const buyer = {
+    id: buyerId,
+    name: 'Sandbox Buyer',
+    email: `buyer-${Date.now()}@example.com`,
+    role: 'CUSTOMER' as const,
+    is_verified: true,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+  db.users.set(buyerId, buyer);
+  const buyerToken = AuthService.generateToken(buyer);
+
+  const payApp = express();
+  payApp.use(express.json());
+  payApp.use('/api/checkout', checkoutRoutes);
+  payApp.use('/api/payments', paymentRoutes);
+  const payServer = payApp.listen(0);
+  try {
+    const addr = payServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const provRes = await fetch(`${baseUrl}/api/payments/providers`);
+    const provData = await provRes.json();
+    assert(
+      provRes.status === 200 &&
+        provData.default_provider === 'paystack' &&
+        provData.sandbox_mode === true &&
+        Array.isArray(provData.providers) &&
+        provData.providers.length === 3,
+      'GET /api/payments/providers returns Paystack default in sandbox mode when keys are unset',
+    );
+
+    const coRes = await fetch(`${baseUrl}/api/checkout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${buyerToken}`,
+      },
+      body: JSON.stringify({
+        event_id: 'evt_tech_summit_2026',
+        customer_name: buyer.name,
+        customer_email: buyer.email,
+        items: [{ ticket_type_id: 'tt_regular_001', quantity: 1 }],
+      }),
+    });
+    const coData = await coRes.json();
+    assert(coRes.status === 201 && Boolean(coData.order?.payment_reference), 'Customer checkout creates pending order');
+
+    const initRes = await fetch(`${baseUrl}/api/payments/initialize`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${buyerToken}`,
+      },
+      body: JSON.stringify({
+        order_id: coData.order.id,
+        provider_name: 'paystack',
+        callback_url: `${baseUrl}/?ref=${coData.order.payment_reference}`,
+      }),
+    });
+    const initData = await initRes.json();
+    assert(
+      initRes.status === 200 &&
+        initData.provider_mode === 'sandbox' &&
+        String(initData.authorization_url).includes('sandbox_pay='),
+      'Payment initialize returns in-app sandbox checkout URL when keys are unset',
+    );
+
+    const completeRes = await fetch(`${baseUrl}/api/payments/sandbox/complete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${buyerToken}`,
+      },
+      body: JSON.stringify({
+        reference: coData.order.payment_reference,
+        provider: 'paystack',
+        outcome: 'success',
+      }),
+    });
+    const completeData = await completeRes.json();
+    assert(
+      completeRes.status === 200 &&
+        completeData.status === 'PAID' &&
+        Array.isArray(completeData.tickets) &&
+        completeData.tickets.length === 1,
+      'Sandbox payment completion marks order PAID and issues QR ticket',
+    );
+  } finally {
+    payServer.close();
+    db.users.delete(buyerId);
   }
 
   console.log('----------------------------------------------------');

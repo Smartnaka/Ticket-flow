@@ -40,10 +40,17 @@ export function syncFirebaseUserToDb(
 
   if (user) {
     let changed = false;
-    if (firebaseUser.isAdmin && user.role !== 'ADMIN') {
-      user.role = 'ADMIN';
+
+    if (preferredRole === 'CUSTOMER' || preferredRole === 'ORGANIZER') {
+      if (user.role !== preferredRole) {
+        user.role = preferredRole;
+        changed = true;
+      }
+    } else if (user.role === 'ADMIN') {
+      user.role = 'CUSTOMER';
       changed = true;
     }
+
     if (!user.name && firebaseUser.name) {
       user.name = firebaseUser.name.slice(0, 120);
       changed = true;
@@ -62,11 +69,7 @@ export function syncFirebaseUserToDb(
     return user;
   }
 
-  const assignedRole = firebaseUser.isAdmin
-    ? 'ADMIN'
-    : preferredRole === 'ORGANIZER'
-    ? 'ORGANIZER'
-    : 'CUSTOMER';
+  const assignedRole = preferredRole === 'ORGANIZER' ? 'ORGANIZER' : 'CUSTOMER';
 
   const displayName = (
     firebaseUser.name ||
@@ -166,7 +169,7 @@ export async function requireAppOrFirebaseAuth(
       email: synced.email.toLowerCase(),
       emailVerified: firebaseUser.emailVerified,
       name: synced.name,
-      isAdmin: synced.role === 'ADMIN' || firebaseUser.isAdmin,
+      isAdmin: synced.role === 'ADMIN',
     };
     return next();
   }

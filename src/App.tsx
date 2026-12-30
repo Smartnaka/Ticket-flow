@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  ArrowLeft,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -17,7 +18,6 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 
-import { AdminConsole, AdminEventRow } from './components/AdminConsole';
 import { AttendeeRosterModal } from './components/AttendeeRosterModal';
 import { AuthModal } from './components/AuthModal';
 import { CheckoutModal } from './components/CheckoutModal';
@@ -26,9 +26,11 @@ import { Navbar } from './components/Navbar';
 import { OrganizerCreateEventModal } from './components/OrganizerCreateEventModal';
 import { OrganizerScanner } from './components/OrganizerScanner';
 import { RefundModal } from './components/RefundModal';
+import { SandboxPaymentView } from './components/SandboxPaymentView';
 import { TicketCard } from './components/TicketCard';
 import { useAuth } from './context/AuthContext';
 import { Event, EventStatus, Order, Ticket as TicketTypeItem, User, UserRole } from './types';
+import { resolveEventCover } from './utils/eventMedia';
 
 type OrganizerEventRow = Event & {
   ticket_types?: any[];
@@ -55,28 +57,46 @@ type CustomerOrderRow = Order & {
 };
 
 const ORDER_STATUS_STYLES: Record<string, string> = {
-  PAID: 'border-teal-200 bg-teal-50 text-teal-800',
-  PENDING: 'border-amber-200 bg-amber-50 text-amber-800',
-  REFUNDED: 'border-zinc-200 bg-zinc-100 text-zinc-700',
-  CANCELLED: 'border-rose-200 bg-rose-50 text-rose-800',
-  EXPIRED: 'border-rose-200 bg-rose-50 text-rose-800',
+  PAID: 'bg-[var(--success-soft)] text-[var(--success)]',
+  PENDING: 'bg-[var(--info-soft)] text-[var(--info)]',
+  REFUNDED: 'bg-[var(--surface-alt)] text-[var(--text-muted)]',
+  CANCELLED: 'bg-[var(--danger-soft)] text-[var(--danger)]',
+  EXPIRED: 'bg-[var(--danger-soft)] text-[var(--danger)]',
 };
 
 const EVENT_STATUS_STYLES: Record<EventStatus, string> = {
-  PUBLISHED: 'border-teal-200 bg-teal-50 text-teal-800',
-  DRAFT: 'border-zinc-200 bg-zinc-100 text-zinc-700',
-  COMPLETED: 'border-sky-200 bg-sky-50 text-sky-800',
-  CANCELLED: 'border-rose-200 bg-rose-50 text-rose-800',
+  PUBLISHED: 'border-[var(--success)]/30 bg-[var(--success-soft)] text-[var(--success)]',
+  DRAFT: 'border-[var(--line)] bg-[var(--surface-alt)] text-[var(--text-muted)]',
+  COMPLETED: 'border-[var(--info)]/30 bg-[var(--info-soft)] text-[var(--info)]',
+  CANCELLED: 'border-[var(--danger)]/30 bg-[var(--danger-soft)] text-[var(--danger)]',
 };
+
+const CATEGORIES = [
+  'All',
+  'Technology & AI',
+  'Music & Concerts',
+  'Business & Finance',
+  'Arts & Culture',
+  'Sports',
+];
+
+function formatOrderStatus(status: string): string {
+  const s = (status || '').toLowerCase();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : 'Unknown';
+}
 
 export default function App() {
   const { firebaseUser, authReady, signOutUser, getIdToken } = useAuth();
   const [role, setRole] = useState<UserRole>('CUSTOMER');
-  const [currentView, setCurrentView] = useState('events'); // events | event-detail | my-tickets | organizer-dashboard | admin-dashboard | payment-status
+  const [currentView, setCurrentView] = useState('events');
   const [user, setUser] = useState<User | null>(null);
   const [userToken, setUserToken] = useState<string | null>(null);
+  const [sandboxPayment, setSandboxPayment] = useState<{ order: Order; provider: string } | null>(null);
 
-  const [globalNotice, setGlobalNotice] = useState<{ type: 'error' | 'info' | 'success'; message: string } | null>(null);
+  const [globalNotice, setGlobalNotice] = useState<{
+    type: 'error' | 'info' | 'success';
+    message: string;
+  } | null>(null);
 
   const [events, setEvents] = useState<Event[]>([]);
   const [eventsError, setEventsError] = useState('');
@@ -85,10 +105,8 @@ export default function App() {
   const [activeEventDetail, setActiveEventDetail] = useState<any | null>(null);
   const [detailBannerFailed, setDetailBannerFailed] = useState(false);
 
-  // Ticket selection quantities for detail view
   const [selectedQuantities, setSelectedQuantities] = useState<Record<string, number>>({});
 
-  // Customer Tickets & Orders State
   const [myTicketsTab, setMyTicketsTab] = useState<'tickets' | 'orders'>('tickets');
   const [myTickets, setMyTickets] = useState<TicketTypeItem[]>([]);
   const [myOrders, setMyOrders] = useState<CustomerOrderRow[]>([]);
@@ -96,7 +114,6 @@ export default function App() {
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
 
-  // Organizer Dashboard State
   const [organizerAnalytics, setOrganizerAnalytics] = useState<any | null>(null);
   const [organizerEvents, setOrganizerEvents] = useState<OrganizerEventRow[]>([]);
   const [organizerError, setOrganizerError] = useState('');
@@ -107,20 +124,11 @@ export default function App() {
   const [editingEvent, setEditingEvent] = useState<OrganizerEventRow | null>(null);
   const [rosterEvent, setRosterEvent] = useState<{ id: string; title: string } | null>(null);
 
-  // Admin Hub State
-  const [adminAnalytics, setAdminAnalytics] = useState<any | null>(null);
-  const [auditLogs, setAuditLogs] = useState<any[]>([]);
-  const [adminEvents, setAdminEvents] = useState<AdminEventRow[]>([]);
-  const [adminLoading, setAdminLoading] = useState(false);
-  const [adminError, setAdminError] = useState('');
-
-  // Modals State
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
   const [refundModalOpen, setRefundModalOpen] = useState(false);
   const [orderToRefund, setOrderToRefund] = useState<Order | null>(null);
 
-  // Payment Status View Ref
   const [paymentStatusRef, setPaymentStatusRef] = useState<string | null>(null);
   const [paymentStatusData, setPaymentStatusData] = useState<any | null>(null);
   const [paymentStatusLoading, setPaymentStatusLoading] = useState(false);
@@ -130,14 +138,12 @@ export default function App() {
     localStorage.removeItem('tw_auth_token');
     setUser(null);
     setUserToken(null);
+    setSandboxPayment(null);
     setRole('CUSTOMER');
     setMyTickets([]);
     setMyOrders([]);
     setOrganizerEvents([]);
     setOrganizerAnalytics(null);
-    setAdminAnalytics(null);
-    setAuditLogs([]);
-    setAdminEvents([]);
     setCheckoutModalOpen(false);
   }, []);
 
@@ -153,7 +159,6 @@ export default function App() {
     [clearLocalSession]
   );
 
-  // Sync Firebase Google session with backend user record & live ID token
   useEffect(() => {
     if (!authReady) return;
     if (!firebaseUser) {
@@ -181,21 +186,16 @@ export default function App() {
           throw new Error(data?.error || 'Could not sync Google session');
         }
         if (cancelled) return;
-        setUser(data.user as User);
+        const normalizedRole: UserRole = data.user.role === 'ORGANIZER' ? 'ORGANIZER' : 'CUSTOMER';
+        setUser({ ...(data.user as User), role: normalizedRole });
         setUserToken(idToken);
-        setRole(data.user.role);
-        if (data.user.role === 'ADMIN') {
-          setCheckoutModalOpen(false);
-          setCurrentView((prev) =>
-            prev === 'admin-dashboard' || prev === 'admin-events' ? prev : 'admin-dashboard'
-          );
-        }
+        setRole(normalizedRole);
       } catch (err: any) {
         if (!cancelled) {
           console.error('Firebase session sync failed:', err);
           setGlobalNotice({
             type: 'error',
-            message: err?.message || 'Unable to verify your Google session. Please sign in again.',
+            message: err?.message || 'Unable to verify your Google session. Sign in again.',
           });
         }
       }
@@ -206,7 +206,6 @@ export default function App() {
     };
   }, [authReady, firebaseUser, getIdToken, clearLocalSession]);
 
-  // Data Fetching (strictly guarded against 401/403/500 & non-array responses)
   const fetchEvents = useCallback(async () => {
     try {
       setEventsError('');
@@ -236,7 +235,7 @@ export default function App() {
         headers: { Authorization: `Bearer ${userToken}` },
       });
       if (res.status === 401) {
-        handleAuthExpired('Your session expired. Please sign in to view your tickets.');
+        handleAuthExpired('Your session expired. Sign in to view your tickets.');
         return;
       }
       const data = await res.json().catch(() => null);
@@ -261,7 +260,7 @@ export default function App() {
         headers: { Authorization: `Bearer ${userToken}` },
       });
       if (res.status === 401) {
-        handleAuthExpired('Your session expired. Please sign in to view your orders.');
+        handleAuthExpired('Your session expired. Sign in to view your orders.');
         return;
       }
       const data = await res.json().catch(() => null);
@@ -289,7 +288,7 @@ export default function App() {
       ]);
 
       if (anRes.status === 401 || evtRes.status === 401) {
-        handleAuthExpired('Your session expired. Please sign in to access Organizer Studio.');
+        handleAuthExpired('Your session expired. Sign in to access Host Studio.');
         return;
       }
 
@@ -316,85 +315,11 @@ export default function App() {
     }
   }, [userToken, handleAuthExpired]);
 
-  const fetchAdminAnalytics = useCallback(async () => {
-    if (!userToken) {
-      setAdminAnalytics(null);
-      setAuditLogs([]);
-      setAdminEvents([]);
-      return;
-    }
-    try {
-      setAdminLoading(true);
-      setAdminError('');
-      const [anRes, auditRes, eventsRes] = await Promise.all([
-        fetch('/api/analytics/admin', { headers: { Authorization: `Bearer ${userToken}` } }),
-        fetch('/api/analytics/audit-logs', { headers: { Authorization: `Bearer ${userToken}` } }),
-        fetch('/api/events/mine/list', { headers: { Authorization: `Bearer ${userToken}` } }),
-      ]);
-
-      if (anRes.status === 401 || auditRes.status === 401 || eventsRes.status === 401) {
-        handleAuthExpired('Your session expired. Please sign in to access Admin Console.');
-        return;
-      }
-
-      const [anData, auditData, eventsData] = await Promise.all([
-        anRes.json().catch(() => null),
-        auditRes.json().catch(() => null),
-        eventsRes.json().catch(() => null),
-      ]);
-
-      if (!anRes.ok) {
-        setAdminAnalytics(null);
-        setAdminError(anData?.error || 'Could not load platform metrics.');
-      } else {
-        setAdminAnalytics(anData);
-      }
-
-      if (!auditRes.ok) {
-        setAuditLogs([]);
-        setAdminError(auditData?.error || 'Could not load audit logs.');
-      } else {
-        setAuditLogs(Array.isArray(auditData) ? auditData : []);
-      }
-
-      if (!eventsRes.ok) {
-        setAdminEvents([]);
-        setAdminError(eventsData?.error || 'Could not load platform events.');
-      } else {
-        setAdminEvents(Array.isArray(eventsData) ? eventsData : []);
-      }
-    } catch (err: any) {
-      setAdminError(err?.message || 'Unable to load admin console data.');
-    } finally {
-      setAdminLoading(false);
-    }
-  }, [userToken, handleAuthExpired]);
-
-  // Hard role-based view guard: strictly isolate Admin Console from Attendee UI
   useEffect(() => {
-    if (role === 'ADMIN') {
-      if (currentView !== 'admin-dashboard' && currentView !== 'admin-events') {
-        setCheckoutModalOpen(false);
-        setCurrentView('admin-dashboard');
-      }
-    } else if (currentView === 'admin-dashboard' || currentView === 'admin-events') {
-      setCurrentView('events');
-    }
-  }, [role, currentView]);
+    fetchEvents();
+  }, [fetchEvents]);
 
   useEffect(() => {
-    if (role !== 'ADMIN') {
-      fetchEvents();
-    }
-  }, [fetchEvents, role]);
-
-  useEffect(() => {
-    if (role === 'ADMIN') {
-      if (currentView === 'admin-dashboard' || currentView === 'admin-events') {
-        fetchAdminAnalytics();
-      }
-      return;
-    }
     if (currentView === 'my-tickets') {
       fetchMyTickets();
       fetchMyOrders();
@@ -402,11 +327,10 @@ export default function App() {
     if (currentView === 'organizer-dashboard') {
       fetchOrganizerData();
     }
-  }, [currentView, role, fetchMyTickets, fetchMyOrders, fetchOrganizerData, fetchAdminAnalytics]);
+  }, [currentView, role, fetchMyTickets, fetchMyOrders, fetchOrganizerData]);
 
-  // Handle URL Payment Callback Query once Firebase Auth state is resolved
   useEffect(() => {
-    if (!authReady || role === 'ADMIN') return;
+    if (!authReady) return;
     const params = new URLSearchParams(window.location.search);
     const ref = params.get('ref');
     if (!ref) return;
@@ -433,21 +357,15 @@ export default function App() {
         setPaymentStatusLoading(false);
       }
     })();
-  }, [authReady, firebaseUser, role, getIdToken]);
+  }, [authReady, firebaseUser, getIdToken]);
 
   const handleAuthSuccess = (userData: User, token: string) => {
-    setUser(userData);
+    const normalizedRole: UserRole = userData.role === 'ORGANIZER' ? 'ORGANIZER' : 'CUSTOMER';
+    setUser({ ...userData, role: normalizedRole });
     setUserToken(token);
-    setRole(userData.role);
+    setRole(normalizedRole);
     setGlobalNotice(null);
-
-    if (userData.role === 'ORGANIZER') {
-      setCurrentView('organizer-dashboard');
-    } else if (userData.role === 'ADMIN') {
-      setCurrentView('admin-dashboard');
-    } else {
-      setCurrentView('events');
-    }
+    setCurrentView(normalizedRole === 'ORGANIZER' ? 'organizer-dashboard' : 'events');
   };
 
   const handleLogout = async () => {
@@ -461,8 +379,7 @@ export default function App() {
     setCurrentView('events');
   };
 
-  const handleRoleSwitch = async (nextRole: UserRole) => {
-    if (nextRole !== 'CUSTOMER' && nextRole !== 'ORGANIZER') return;
+  const handleRoleSwitch = async (nextRole: 'CUSTOMER' | 'ORGANIZER') => {
     const freshToken = (await getIdToken()) || userToken;
     if (!freshToken) {
       setAuthModalOpen(true);
@@ -478,30 +395,31 @@ export default function App() {
         body: JSON.stringify({ role: nextRole }),
       });
       if (res.status === 401) {
-        handleAuthExpired('Your session expired. Please sign in again.');
+        handleAuthExpired('Your session expired. Sign in again.');
         return;
       }
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.user) {
-        throw new Error(data?.error || 'Could not update account role.');
+        throw new Error(data?.error || 'Could not update account mode.');
       }
       setUser(data.user);
       setUserToken(freshToken);
       setRole(data.user.role);
+      setSandboxPayment(null);
+      setCheckoutModalOpen(false);
       setGlobalNotice({
         type: 'success',
         message:
           nextRole === 'ORGANIZER'
-            ? 'Organizer Studio enabled. You can now publish and manage events.'
-            : 'Switched back to attendee view.',
+            ? 'Host Studio enabled. You can now publish and manage events.'
+            : 'Switched to Attend events view.',
       });
       setCurrentView(nextRole === 'ORGANIZER' ? 'organizer-dashboard' : 'events');
     } catch (err: any) {
-      setGlobalNotice({ type: 'error', message: err?.message || 'Could not update account role.' });
+      setGlobalNotice({ type: 'error', message: err?.message || 'Could not update account mode.' });
     }
   };
 
-  // Open Event Details
   const handleEventClick = async (slug: string) => {
     setDetailBannerFailed(false);
     try {
@@ -510,7 +428,8 @@ export default function App() {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) {
-        setGlobalNotice({ type: 'error', message: data?.error || 'Could not load event details.' });
+        setActiveEventDetail(null);
+        setCurrentView('event-detail');
         return;
       }
       setActiveEventDetail(data);
@@ -523,6 +442,7 @@ export default function App() {
       }
       setSelectedQuantities(initialQty);
       setCurrentView('event-detail');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err: any) {
       setGlobalNotice({ type: 'error', message: err?.message || 'Could not load event details.' });
     }
@@ -536,12 +456,10 @@ export default function App() {
     });
   };
 
-  // Event Status Toggle (Organizer or Admin Oversight)
   const handleEventStatusChange = async (eventId: string, nextStatus: EventStatus) => {
     if (!userToken) return;
     setUpdatingEventId(eventId);
     setOrganizerError('');
-    setAdminError('');
     try {
       const res = await fetch(`/api/events/${encodeURIComponent(eventId)}`, {
         method: 'PATCH',
@@ -552,58 +470,45 @@ export default function App() {
         body: JSON.stringify({ status: nextStatus }),
       });
       if (res.status === 401) {
-        handleAuthExpired('Your session expired. Please sign in again.');
+        handleAuthExpired('Your session expired. Sign in again.');
         return;
       }
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error || 'Could not update event status.');
-      if (role === 'ADMIN') {
-        await fetchAdminAnalytics();
-      } else {
-        await Promise.all([fetchOrganizerData(), fetchEvents()]);
-      }
+      await Promise.all([fetchOrganizerData(), fetchEvents()]);
     } catch (err: any) {
-      if (role === 'ADMIN') setAdminError(err?.message || 'Could not update event status.');
-      else setOrganizerError(err?.message || 'Could not update event status.');
+      setOrganizerError(err?.message || 'Could not update event status.');
     } finally {
       setUpdatingEventId(null);
     }
   };
 
-  // Event Delete (only permitted when 0 sold/reserved)
   const handleDeleteEvent = async (eventId: string) => {
     if (!userToken) return;
     setUpdatingEventId(eventId);
     setOrganizerError('');
-    setAdminError('');
     try {
       const res = await fetch(`/api/events/${encodeURIComponent(eventId)}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${userToken}` },
       });
       if (res.status === 401) {
-        handleAuthExpired('Your session expired. Please sign in again.');
+        handleAuthExpired('Your session expired. Sign in again.');
         return;
       }
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error || 'Could not delete event.');
       setConfirmDeleteEventId(null);
-      if (role === 'ADMIN') {
-        await fetchAdminAnalytics();
-      } else {
-        await Promise.all([fetchOrganizerData(), fetchEvents()]);
-      }
+      await Promise.all([fetchOrganizerData(), fetchEvents()]);
       setGlobalNotice({ type: 'success', message: 'Event deleted.' });
     } catch (err: any) {
-      if (role === 'ADMIN') setAdminError(err?.message || 'Could not delete event.');
-      else setOrganizerError(err?.message || 'Could not delete event.');
+      setOrganizerError(err?.message || 'Could not delete event.');
       setConfirmDeleteEventId(null);
     } finally {
       setUpdatingEventId(null);
     }
   };
 
-  // Customer Cancel Pending Order Reservation
   const handleCancelOrder = async (orderId: string) => {
     if (!userToken) return;
     setCancellingOrderId(orderId);
@@ -614,7 +519,7 @@ export default function App() {
         headers: { Authorization: `Bearer ${userToken}` },
       });
       if (res.status === 401) {
-        handleAuthExpired('Your session expired. Please sign in again.');
+        handleAuthExpired('Your session expired. Sign in again.');
         return;
       }
       const data = await res.json().catch(() => null);
@@ -627,7 +532,6 @@ export default function App() {
     }
   };
 
-  // Prepare checkout items
   const selectedCheckoutItems = Array.isArray(activeEventDetail?.ticket_types)
     ? activeEventDetail.ticket_types
         .filter((tt: any) => (selectedQuantities[tt.id] || 0) > 0)
@@ -637,24 +541,30 @@ export default function App() {
         }))
     : [];
 
-  const totalSelectedTicketsCount = selectedCheckoutItems.reduce((s: number, i: any) => s + i.quantity, 0);
+  const totalSelectedTicketsCount = selectedCheckoutItems.reduce(
+    (s: number, i: any) => s + i.quantity,
+    0
+  );
   const selectedSubtotalKobo = selectedCheckoutItems.reduce(
     (s: number, i: any) => s + i.ticketType.price_kobo * i.quantity,
     0
   );
 
+  const featuredEvent = events.length > 0 ? events[0] : null;
+  const remainingEvents = events.length > 1 ? events.slice(1) : [];
+  const detailCoverSrc = activeEventDetail ? resolveEventCover(activeEventDetail) : '';
+
   return (
-    <div className="flex min-h-screen flex-col bg-zinc-50 font-sans text-zinc-950 selection:bg-teal-100 selection:text-teal-950">
+    <div className="flex min-h-screen flex-col bg-[var(--bg)] text-[var(--text)]">
       <Navbar
         currentRole={role}
         currentView={currentView}
         onNavigate={(view) => {
           setGlobalNotice(null);
           setCurrentView(view);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
-        onOpenAuthModal={() => {
-          setAuthModalOpen(true);
-        }}
+        onOpenAuthModal={() => setAuthModalOpen(true)}
         onRoleSwitch={handleRoleSwitch}
         user={user}
         onLogout={handleLogout}
@@ -663,237 +573,317 @@ export default function App() {
       {globalNotice && (
         <div className="mx-auto mt-4 w-full max-w-7xl px-4 sm:px-6 lg:px-8">
           <div
-            className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs font-medium ${
+            role="status"
+            className={`flex items-center justify-between gap-3 rounded-[var(--radius-md)] px-4 py-3 text-sm font-medium ${
               globalNotice.type === 'error'
-                ? 'border-rose-200 bg-rose-50 text-rose-800'
+                ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
                 : globalNotice.type === 'success'
-                ? 'border-teal-200 bg-teal-50 text-teal-900'
-                : 'border-sky-200 bg-sky-50 text-sky-900'
+                ? 'bg-[var(--success-soft)] text-[var(--success)]'
+                : 'bg-[var(--info-soft)] text-[var(--info)]'
             }`}
           >
             <span>{globalNotice.message}</span>
             <button
+              type="button"
               onClick={() => setGlobalNotice(null)}
               aria-label="Dismiss notice"
-              className="rounded p-0.5 hover:bg-black/5"
+              className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-[var(--radius-sm)] transition-colors hover:bg-black/5"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>
       )}
 
-      <main className={`flex-1 ${role === 'ADMIN' ? 'bg-slate-50' : ''}`}>
-        {/* ADMIN WORKSPACE (strictly isolated from Attendee/Booking UI) */}
-        {role === 'ADMIN' && (
-          <AdminConsole
-            activeTab={currentView === 'admin-events' ? 'admin-events' : 'admin-dashboard'}
-            onTabChange={(tab) => setCurrentView(tab)}
-            analytics={adminAnalytics}
-            auditLogs={auditLogs}
-            events={adminEvents}
-            error={adminError}
-            loading={adminLoading}
-            updatingEventId={updatingEventId}
-            onRefresh={fetchAdminAnalytics}
-            onStatusChange={handleEventStatusChange}
-            onDeleteEvent={handleDeleteEvent}
-            onInspectAttendees={(evt) => setRosterEvent(evt)}
-          />
-        )}
-
-        {/* VIEW 1: PUBLIC EVENTS DISCOVERY (Attendees & Guests only) */}
-        {role !== 'ADMIN' && currentView === 'events' && (
-          <div className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6 lg:px-8">
-            <div className="rounded-xl border border-zinc-200 bg-white p-7 sm:p-10">
-              <div className="relative z-10 max-w-2xl space-y-4">
-                <span className="inline-flex items-center space-x-2 rounded-md border border-teal-200 bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800">
-                  <Ticket className="h-3.5 w-3.5" />
-                  <span>Verified Ticketing &amp; Fast Checkout</span>
-                </span>
-                <h1 className="text-3xl font-semibold leading-tight tracking-tight text-zinc-950 sm:text-4xl">
-                  Find events worth leaving home for
-                </h1>
-                <p className="text-sm leading-relaxed text-zinc-700 sm:text-base">
-                  Browse upcoming events, buy official tickets, and keep every pass and receipt in one place.
-                </p>
-              </div>
-            </div>
-
-            {/* Filter & Search Bar */}
-            <div className="flex flex-col items-center justify-between gap-4 rounded-lg border border-zinc-200 bg-white p-3 sm:flex-row">
-              <div className="relative w-full sm:w-80">
-                <Search className="pointer-events-none absolute left-3.5 top-2.5 h-4 w-4 text-zinc-500" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search events, cities, venues..."
-                  className="w-full rounded-lg border border-zinc-200 bg-zinc-50 py-2 pl-10 pr-4 text-xs text-zinc-950 placeholder:text-zinc-500 focus:border-teal-600 focus:bg-white focus:outline-none"
-                />
-              </div>
-
-              <div className="flex w-full items-center space-x-1.5 overflow-x-auto pb-1 sm:w-auto sm:pb-0">
-                {['All', 'Technology & AI', 'Music & Concerts', 'Business & Finance', 'Arts & Culture', 'Sports'].map(
-                  (cat) => (
-                    <button
-                      key={cat}
-                      onClick={() => setSelectedCategory(cat)}
-                      className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-                        selectedCategory === cat
-                          ? 'bg-teal-700 text-white'
-                          : 'border border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-950'
-                      }`}
-                    >
-                      {cat}
-                    </button>
-                  )
-                )}
-              </div>
-            </div>
-
-            {eventsError && (
-              <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-xs font-medium text-rose-800">
-                {eventsError}
-              </div>
-            )}
-
-            {/* Events Grid */}
-            {events.length === 0 ? (
-              <div className="space-y-3 rounded-xl border border-zinc-200 bg-white py-16 text-center">
-                <Calendar className="mx-auto h-10 w-10 text-zinc-400" />
-                <p className="text-sm font-semibold text-zinc-700">No events matching your search criteria.</p>
-                {(searchQuery || selectedCategory !== 'All') && (
-                  <button
-                    onClick={() => {
-                      setSearchQuery('');
-                      setSelectedCategory('All');
-                    }}
-                    className="rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100"
-                  >
-                    Clear filters
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
-                {events.map((evt) => (
-                  <EventCard key={evt.id} event={evt} onClick={handleEventClick} />
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* VIEW 2: PUBLIC EVENT DETAIL (Attendees & Guests only) */}
-        {role !== 'ADMIN' && currentView === 'event-detail' && activeEventDetail && (
-          <div className="mx-auto max-w-5xl space-y-8 px-4 py-8 sm:px-6 lg:px-8">
-            <button
-              onClick={() => setCurrentView('events')}
-              className="flex items-center space-x-1 text-xs font-semibold text-teal-700 transition hover:text-teal-800"
-            >
-              <span>← Back to Events</span>
-            </button>
-
-            <div className="relative h-72 w-full overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100 shadow-sm sm:h-96">
-              {detailBannerFailed || !activeEventDetail.cover_image ? (
-                <div className="h-full w-full bg-gradient-to-br from-teal-700 to-teal-900" />
-              ) : (
-                <img
-                  src={activeEventDetail.cover_image}
-                  alt={activeEventDetail.title}
-                  onError={() => setDetailBannerFailed(true)}
-                  className="h-full w-full object-cover"
-                />
-              )}
-              <div className="absolute bottom-5 left-5 right-5 max-w-2xl space-y-2 rounded-lg border border-zinc-200 bg-white/95 p-4 shadow-sm">
-                <span className="inline-block rounded-md border border-teal-200 bg-teal-50 px-2.5 py-0.5 text-xs font-semibold text-teal-800">
-                  {activeEventDetail.category}
-                </span>
-                <h1 className="text-2xl font-extrabold text-zinc-950 sm:text-4xl">{activeEventDetail.title}</h1>
-                <p className="text-xs text-zinc-700 sm:text-sm">
-                  Hosted by <span className="font-semibold text-zinc-950">{activeEventDetail.organizer_name}</span>
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-8 lg:grid-cols-3">
-              <div className="space-y-6 lg:col-span-2">
-                <div className="space-y-4 rounded-xl border border-zinc-200 bg-white p-6">
-                  <h3 className="text-lg font-bold text-zinc-950">About This Event</h3>
-                  <p className="whitespace-pre-line text-sm leading-relaxed text-zinc-700">
-                    {activeEventDetail.description}
+      <main className="flex-1">
+        {/* PUBLIC EVENTS PROGRAMME */}
+        {currentView === 'events' && (
+          <div className="animate-view-enter mx-auto max-w-7xl space-y-12 px-4 py-10 sm:px-6 sm:py-14 lg:px-8">
+            {/* Asymmetric opener: headline + search on left, lead featured event on right */}
+            <section className="grid grid-cols-1 items-start gap-10 lg:grid-cols-12 lg:gap-12">
+              <div className="space-y-8 lg:col-span-6 lg:pt-4">
+                <div className="space-y-4">
+                  <h1 className="font-display text-4xl font-bold leading-[1.1] tracking-[-0.025em] text-[var(--text)] sm:text-5xl lg:text-[3.35rem]">
+                    Seats to the events worth{' '}
+                    <span className="ticket-stub-mark">showing up</span> for.
+                  </h1>
+                  <p className="max-w-[46ch] text-base leading-relaxed text-[var(--text-muted)]">
+                    Browse concerts, conferences, and local gatherings. Buy official passes with instant QR codes and keep every receipt in one place.
                   </p>
                 </div>
 
-                <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-6">
-                  <h3 className="text-lg font-bold text-zinc-950">Date &amp; Venue</h3>
-                  <div className="grid grid-cols-1 gap-4 text-xs text-zinc-700 sm:grid-cols-2">
-                    <div className="space-y-1 rounded-lg border border-zinc-200 bg-zinc-50 p-3.5">
-                      <span className="font-semibold uppercase text-zinc-600">Start Date</span>
-                      <p className="text-sm font-bold text-zinc-950">
-                        {new Date(activeEventDetail.start_date).toLocaleString()}
-                      </p>
-                    </div>
-                    <div className="space-y-1 rounded-lg border border-zinc-200 bg-zinc-50 p-3.5">
-                      <span className="font-semibold uppercase text-zinc-600">Venue</span>
-                      <p className="text-sm font-bold text-zinc-950">
-                        {activeEventDetail.venue}, {activeEventDetail.city}
-                      </p>
-                    </div>
+                {/* Search & category filters directly on the open canvas */}
+                <div className="space-y-4">
+                  <div className="relative max-w-md">
+                    <Search
+                      className="pointer-events-none absolute left-3.5 top-3.5 h-4 w-4 text-[var(--text-muted)]"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      aria-label="Search events"
+                      placeholder="Search events, venues, or cities"
+                      className="min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--line-strong)] bg-[var(--surface)] py-2.5 pl-10 pr-4 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)]"
+                    />
+                  </div>
+
+                  <div
+                    className="flex flex-wrap gap-2"
+                    role="group"
+                    aria-label="Filter events by category"
+                  >
+                    {CATEGORIES.map((cat) => {
+                      const active = selectedCategory === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setSelectedCategory(cat)}
+                          className={`min-h-[38px] whitespace-nowrap rounded-[var(--radius-sm)] px-3.5 py-1.5 text-sm font-medium transition-colors duration-150 ${
+                            active
+                              ? 'bg-[var(--text)] text-white'
+                              : 'bg-[var(--surface-alt)] text-[var(--text)] hover:bg-[var(--line)]'
+                          }`}
+                        >
+                          {cat}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
 
-              <div className="space-y-6">
-                <div className="sticky top-24 space-y-6 rounded-xl border border-zinc-200 bg-white p-6 shadow-sm">
-                  <h3 className="flex items-center justify-between text-lg font-bold text-zinc-950">
-                    <span>Select Tickets</span>
-                    <Ticket className="h-5 w-5 text-teal-700" />
-                  </h3>
+              <div className="lg:col-span-6">
+                {featuredEvent ? (
+                  <EventCard
+                    event={featuredEvent}
+                    onClick={handleEventClick}
+                    featured
+                  />
+                ) : (
+                  <div className="flex min-h-[320px] flex-col items-start justify-center space-y-3 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] p-8">
+                    <Calendar className="h-8 w-8 text-[var(--text-muted)]" aria-hidden="true" />
+                    <h2 className="font-display text-2xl font-bold text-[var(--text)]">
+                      No matching events
+                    </h2>
+                    <p className="max-w-sm text-sm text-[var(--text-muted)]">
+                      No scheduled events matched your current search or category filter.
+                    </p>
+                    {(searchQuery || selectedCategory !== 'All') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setSelectedCategory('All');
+                        }}
+                        className="mt-1 min-h-[44px] rounded-[var(--radius-md)] border border-[var(--line-strong)] bg-[var(--surface)] px-4 py-2 text-sm font-semibold text-[var(--text)] transition-colors hover:bg-[var(--bg)]"
+                      >
+                        Clear filters
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </section>
 
-                  <div className="space-y-4">
+            {eventsError && (
+              <div
+                role="alert"
+                className="rounded-[var(--radius-md)] bg-[var(--danger-soft)] p-4 text-sm font-medium text-[var(--danger)]"
+              >
+                {eventsError}
+              </div>
+            )}
+
+            {/* Additional programme entries in varied rhythm */}
+            {remainingEvents.length > 0 && (
+              <section className="space-y-6">
+                <div className="flex flex-wrap items-baseline justify-between gap-3">
+                  <h2 className="font-display text-2xl font-bold tracking-tight text-[var(--text)]">
+                    More upcoming dates
+                  </h2>
+                  <p className="text-sm tabular-nums text-[var(--text-muted)]">
+                    {remainingEvents.length}{' '}
+                    {remainingEvents.length === 1 ? 'listing' : 'listings'}
+                  </p>
+                </div>
+
+                <div
+                  className={`grid grid-cols-1 gap-6 ${
+                    remainingEvents.length === 1 ? 'md:grid-cols-2' : 'md:grid-cols-2 lg:grid-cols-3'
+                  }`}
+                >
+                  {remainingEvents.map((evt) => (
+                    <EventCard key={evt.id} event={evt} onClick={handleEventClick} />
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+
+        {/* EVENT DETAIL OR DESIGNED NOT-FOUND VIEW */}
+        {currentView === 'event-detail' && !activeEventDetail && (
+          <div className="animate-view-enter mx-auto max-w-3xl space-y-6 px-4 py-20 text-left sm:px-6">
+            <h1 className="font-display text-4xl font-bold tracking-tight text-[var(--text)]">
+              Event not found
+            </h1>
+            <p className="max-w-[50ch] text-base text-[var(--text-muted)]">
+              This listing may have been removed or is no longer open for booking. Return to the programme to browse active dates.
+            </p>
+            <button
+              type="button"
+              onClick={() => setCurrentView('events')}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-[var(--radius-md)] bg-[var(--accent)] px-5 py-2.5 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              <span>Back to events</span>
+            </button>
+          </div>
+        )}
+
+        {currentView === 'event-detail' && activeEventDetail && (
+          <div className="animate-view-enter mx-auto max-w-6xl space-y-8 px-4 py-8 sm:px-6 lg:px-8">
+            <button
+              type="button"
+              onClick={() => setCurrentView('events')}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--radius-sm)] text-sm font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text)]"
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              <span>Back to events</span>
+            </button>
+
+            <div className="aspect-[16/9] w-full overflow-hidden rounded-[var(--radius-lg)] bg-[var(--text)] sm:aspect-[21/9]">
+              {detailBannerFailed || !detailCoverSrc ? (
+                <div className="flex h-full w-full flex-col justify-end bg-[var(--accent)] p-8 text-[var(--accent-ink)]">
+                  <span className="font-display text-3xl font-bold sm:text-4xl">
+                    {activeEventDetail.title}
+                  </span>
+                </div>
+              ) : (
+                <img
+                  src={detailCoverSrc}
+                  alt={activeEventDetail.title}
+                  referrerPolicy="no-referrer"
+                  onError={() => setDetailBannerFailed(true)}
+                  className="h-full w-full object-cover"
+                />
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-10 lg:grid-cols-12">
+              <div className="space-y-8 lg:col-span-7">
+                <div className="space-y-2.5">
+                  <p className="text-sm font-medium text-[var(--text-muted)]">
+                    {activeEventDetail.category}
+                  </p>
+                  <h1 className="font-display text-3xl font-bold leading-tight tracking-tight text-[var(--text)] sm:text-4xl">
+                    {activeEventDetail.title}
+                  </h1>
+                  <p className="text-sm text-[var(--text-muted)]">
+                    Hosted by{' '}
+                    <span className="font-semibold text-[var(--text)]">
+                      {activeEventDetail.organizer_name}
+                    </span>
+                  </p>
+                </div>
+
+                <dl className="grid grid-cols-1 gap-6 bg-[var(--surface)] p-6 sm:grid-cols-2 rounded-[var(--radius-lg)] border border-[var(--line)]">
+                  <div className="space-y-1">
+                    <dt className="text-xs font-medium text-[var(--text-muted)]">Start date</dt>
+                    <dd className="text-base font-semibold tabular-nums text-[var(--text)]">
+                      {new Date(activeEventDetail.start_date).toLocaleString('en-NG', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short',
+                      })}
+                    </dd>
+                  </div>
+                  <div className="space-y-1">
+                    <dt className="text-xs font-medium text-[var(--text-muted)]">Venue</dt>
+                    <dd className="text-base font-semibold text-[var(--text)]">
+                      {activeEventDetail.venue}, {activeEventDetail.city}
+                    </dd>
+                  </div>
+                </dl>
+
+                <div className="space-y-3">
+                  <h2 className="font-display text-2xl font-bold text-[var(--text)]">
+                    About this event
+                  </h2>
+                  <p className="max-w-[65ch] whitespace-pre-line text-base leading-relaxed text-[var(--text-muted)]">
+                    {activeEventDetail.description}
+                  </p>
+                </div>
+              </div>
+
+              {/* Ticket tier selection ledger */}
+              <div className="lg:col-span-5">
+                <div className="sticky top-24 space-y-5 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] p-6">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-display text-2xl font-bold text-[var(--text)]">Tickets</h2>
+                    <Ticket className="h-5 w-5 text-[var(--text-muted)]" aria-hidden="true" />
+                  </div>
+
+                  <div className="divide-y divide-[var(--line)]">
                     {(activeEventDetail.ticket_types || []).map((tt: any) => {
                       const qty = selectedQuantities[tt.id] || 0;
-                      const remaining = Math.max(0, tt.quantity_available - tt.quantity_sold - tt.quantity_reserved);
+                      const remaining = Math.max(
+                        0,
+                        tt.quantity_available - tt.quantity_sold - tt.quantity_reserved
+                      );
                       const maxAllowed = Math.min(remaining, tt.max_per_customer);
 
                       return (
-                        <div key={tt.id} className="space-y-3 rounded-lg border border-zinc-200 bg-zinc-50 p-4">
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <h4 className="text-sm font-bold text-zinc-950">{tt.name}</h4>
+                        <div key={tt.id} className="space-y-3 py-4 first:pt-0">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0 space-y-0.5">
+                              <h3 className="text-base font-semibold text-[var(--text)]">{tt.name}</h3>
                               {tt.description && (
-                                <p className="text-[11px] leading-snug text-zinc-600">{tt.description}</p>
+                                <p className="text-sm leading-snug text-[var(--text-muted)]">
+                                  {tt.description}
+                                </p>
                               )}
                             </div>
-                            <span className="flex-shrink-0 font-mono text-sm font-bold tabular-nums text-teal-800">
-                              {tt.price_kobo === 0 ? 'Free' : `₦${(tt.price_kobo / 100).toLocaleString()}`}
+                            <span className="shrink-0 font-mono text-base font-semibold tabular-nums text-[var(--text)]">
+                              {tt.price_kobo === 0
+                                ? 'Free'
+                                : `₦${(tt.price_kobo / 100).toLocaleString()}`}
                             </span>
                           </div>
 
-                          <div className="flex items-center justify-between border-t border-zinc-200/70 pt-2 text-xs">
-                            <span className={remaining === 0 ? 'font-semibold text-rose-700' : 'text-zinc-600'}>
+                          <div className="flex items-center justify-between gap-3">
+                            <span
+                              className={`text-sm ${
+                                remaining === 0
+                                  ? 'font-semibold text-[var(--danger)]'
+                                  : 'text-[var(--text-muted)]'
+                              }`}
+                            >
                               {remaining === 0 ? 'Sold out' : `${remaining} remaining`}
                             </span>
 
-                            <div className="flex items-center space-x-2 rounded-lg border border-zinc-200 bg-white p-1">
+                            <div className="flex items-center gap-1 rounded-[var(--radius-md)] border border-[var(--line)] bg-[var(--bg)] p-0.5">
                               <button
+                                type="button"
                                 onClick={() => handleQuantityChange(tt.id, -1, maxAllowed)}
                                 disabled={qty === 0}
                                 aria-label={`Decrease quantity for ${tt.name}`}
-                                className="h-6 w-6 rounded bg-zinc-100 font-bold text-zinc-700 hover:bg-zinc-200 disabled:opacity-35"
+                                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-[var(--radius-sm)] bg-[var(--surface)] text-base font-semibold text-[var(--text)] transition-colors hover:bg-[var(--surface-alt)] disabled:opacity-35"
                               >
-                                -
+                                −
                               </button>
-                              <span className="w-5 text-center font-mono text-sm font-bold tabular-nums text-zinc-950">
+                              <span className="w-8 text-center font-mono text-sm font-semibold tabular-nums text-[var(--text)]">
                                 {qty}
                               </span>
                               <button
+                                type="button"
                                 onClick={() => handleQuantityChange(tt.id, 1, maxAllowed)}
                                 disabled={qty >= maxAllowed}
                                 aria-label={`Increase quantity for ${tt.name}`}
-                                className="h-6 w-6 rounded bg-teal-700 font-bold text-white hover:bg-teal-800 disabled:opacity-35"
+                                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-[var(--radius-sm)] bg-[var(--accent)] text-base font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-35"
                               >
                                 +
                               </button>
@@ -905,24 +895,30 @@ export default function App() {
                   </div>
 
                   {totalSelectedTicketsCount > 0 && (
-                    <div className="flex items-center justify-between border-t border-zinc-100 pt-3 text-sm">
-                      <span className="font-medium text-zinc-700">
-                        Subtotal ({totalSelectedTicketsCount} {totalSelectedTicketsCount === 1 ? 'pass' : 'passes'})
+                    <div className="flex items-baseline justify-between border-t border-[var(--line)] pt-4 text-base">
+                      <span className="font-medium text-[var(--text-muted)]">
+                        Subtotal ({totalSelectedTicketsCount}{' '}
+                        {totalSelectedTicketsCount === 1 ? 'pass' : 'passes'})
                       </span>
-                      <span className="font-mono font-bold tabular-nums text-zinc-950">
-                        {selectedSubtotalKobo === 0 ? 'Free' : `₦${(selectedSubtotalKobo / 100).toLocaleString()}`}
+                      <span className="font-mono font-bold tabular-nums text-[var(--text)]">
+                        {selectedSubtotalKobo === 0
+                          ? 'Free'
+                          : `₦${(selectedSubtotalKobo / 100).toLocaleString()}`}
                       </span>
                     </div>
                   )}
 
                   <button
+                    type="button"
                     onClick={() => setCheckoutModalOpen(true)}
                     disabled={totalSelectedTicketsCount === 0}
-                    className="w-full rounded-lg bg-teal-700 py-3.5 text-sm font-bold text-white shadow-sm transition hover:bg-teal-800 disabled:opacity-45"
+                    className="min-h-[48px] w-full rounded-[var(--radius-md)] bg-[var(--accent)] px-5 py-3 text-sm font-semibold text-[var(--accent-ink)] transition-colors duration-150 hover:bg-[var(--accent-hover)] disabled:opacity-45"
                   >
                     {totalSelectedTicketsCount === 0
-                      ? 'Select at least 1 ticket'
-                      : `Proceed to Checkout (${totalSelectedTicketsCount} ${totalSelectedTicketsCount === 1 ? 'Pass' : 'Passes'})`}
+                      ? 'Select at least one ticket'
+                      : `Checkout (${totalSelectedTicketsCount} ${
+                          totalSelectedTicketsCount === 1 ? 'pass' : 'passes'
+                        })`}
                   </button>
                 </div>
               </div>
@@ -930,64 +926,84 @@ export default function App() {
           </div>
         )}
 
-        {/* VIEW 3: CUSTOMER TICKETS & ORDERS PORTAL */}
-        {role !== 'ADMIN' && currentView === 'my-tickets' && (
-          <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 pb-4">
-              <div>
-                <h1 className="text-2xl font-extrabold text-zinc-950">My Tickets &amp; Orders</h1>
-                <p className="text-xs text-zinc-600">Entrance QR passes, order history, and itemized receipts</p>
+        {/* MY TICKETS & ORDERS */}
+        {currentView === 'my-tickets' && (
+          <div className="animate-view-enter mx-auto max-w-7xl space-y-8 px-4 py-10 sm:px-6 lg:px-8">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div className="space-y-1">
+                <h1 className="font-display text-3xl font-bold tracking-tight text-[var(--text)]">
+                  My tickets and orders
+                </h1>
+                <p className="text-sm text-[var(--text-muted)]">
+                  Entrance QR passes, order history, and itemized receipts.
+                </p>
               </div>
 
               <div className="flex items-center gap-2">
-                <div className="inline-flex rounded-lg border border-zinc-200 bg-white p-1">
+                <div className="inline-flex rounded-[var(--radius-md)] border border-[var(--line)] bg-[var(--surface)] p-1">
                   <button
+                    type="button"
+                    aria-pressed={myTicketsTab === 'tickets'}
                     onClick={() => setMyTicketsTab('tickets')}
-                    className={`rounded-md px-3.5 py-1.5 text-xs font-semibold transition ${
-                      myTicketsTab === 'tickets' ? 'bg-teal-700 text-white' : 'text-zinc-700 hover:bg-zinc-100'
+                    className={`min-h-[38px] rounded-[var(--radius-sm)] px-3.5 py-1.5 text-sm font-medium transition-colors ${
+                      myTicketsTab === 'tickets'
+                        ? 'bg-[var(--text)] text-white'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                     }`}
                   >
                     Tickets ({myTickets.length})
                   </button>
                   <button
+                    type="button"
+                    aria-pressed={myTicketsTab === 'orders'}
                     onClick={() => setMyTicketsTab('orders')}
-                    className={`rounded-md px-3.5 py-1.5 text-xs font-semibold transition ${
-                      myTicketsTab === 'orders' ? 'bg-teal-700 text-white' : 'text-zinc-700 hover:bg-zinc-100'
+                    className={`min-h-[38px] rounded-[var(--radius-sm)] px-3.5 py-1.5 text-sm font-medium transition-colors ${
+                      myTicketsTab === 'orders'
+                        ? 'bg-[var(--text)] text-white'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                     }`}
                   >
-                    Orders &amp; Receipts ({myOrders.length})
+                    Orders ({myOrders.length})
                   </button>
                 </div>
 
                 <button
+                  type="button"
                   onClick={() => {
                     fetchMyTickets();
                     fetchMyOrders();
                   }}
                   aria-label="Refresh tickets and orders"
-                  className="rounded-lg border border-zinc-200 bg-white p-2 text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-950"
+                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--radius-md)] border border-[var(--line)] bg-[var(--surface)] text-[var(--text)] transition-colors hover:bg-[var(--surface-alt)]"
                 >
-                  <RefreshCw className="h-4 w-4" />
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
             </div>
 
             {myTicketsError && (
-              <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-xs font-medium text-rose-800">
+              <div
+                role="alert"
+                className="rounded-[var(--radius-md)] bg-[var(--danger-soft)] p-4 text-sm font-medium text-[var(--danger)]"
+              >
                 {myTicketsError}
               </div>
             )}
 
             {myTicketsTab === 'tickets' ? (
               myTickets.length === 0 ? (
-                <div className="space-y-3 rounded-xl border border-zinc-200 bg-white py-16 text-center">
-                  <Ticket className="mx-auto h-10 w-10 text-zinc-400" />
-                  <p className="text-sm font-semibold text-zinc-700">No active tickets found.</p>
+                <div className="space-y-4 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] px-6 py-16 text-center">
+                  <Ticket className="mx-auto h-9 w-9 text-[var(--text-muted)]" aria-hidden="true" />
+                  <p className="text-base font-semibold text-[var(--text)]">No active tickets yet</p>
+                  <p className="text-sm text-[var(--text-muted)]">
+                    Passes you buy will show up here with entrance QR codes.
+                  </p>
                   <button
+                    type="button"
                     onClick={() => setCurrentView('events')}
-                    className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                    className="min-h-[44px] rounded-[var(--radius-md)] bg-[var(--accent)] px-5 py-2.5 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                   >
-                    Browse Events
+                    Browse events
                   </button>
                 </div>
               ) : (
@@ -998,114 +1014,147 @@ export default function App() {
                 </div>
               )
             ) : myOrders.length === 0 ? (
-              <div className="space-y-3 rounded-xl border border-zinc-200 bg-white py-16 text-center">
-                <Receipt className="mx-auto h-10 w-10 text-zinc-400" />
-                <p className="text-sm font-semibold text-zinc-700">No orders yet.</p>
+              <div className="space-y-4 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] px-6 py-16 text-center">
+                <Receipt className="mx-auto h-9 w-9 text-[var(--text-muted)]" aria-hidden="true" />
+                <p className="text-base font-semibold text-[var(--text)]">No orders yet</p>
                 <button
+                  type="button"
                   onClick={() => setCurrentView('events')}
-                  className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                  className="min-h-[44px] rounded-[var(--radius-md)] bg-[var(--accent)] px-5 py-2.5 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                 >
-                  Browse Events
+                  Browse events
                 </button>
               </div>
             ) : (
               <div className="space-y-3">
                 {myOrders.map((ord) => {
                   const isExpanded = expandedOrderId === ord.id;
-                  const statusClass = ORDER_STATUS_STYLES[ord.status] || 'border-zinc-200 bg-zinc-100 text-zinc-700';
+                  const statusClass =
+                    ORDER_STATUS_STYLES[ord.status] ||
+                    'bg-[var(--surface-alt)] text-[var(--text-muted)]';
 
                   return (
-                    <div key={ord.id} className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm">
+                    <article
+                      key={ord.id}
+                      className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)]"
+                    >
                       <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
                         <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="truncate text-base font-bold text-zinc-950">{ord.event_title}</h3>
-                            <span className={`rounded-md border px-2 py-0.5 text-[11px] font-bold ${statusClass}`}>
-                              {ord.status}
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <h2 className="truncate font-display text-lg font-bold text-[var(--text)]">
+                              {ord.event_title}
+                            </h2>
+                            <span
+                              className={`rounded-[var(--radius-sm)] px-2.5 py-0.5 text-xs font-semibold ${statusClass}`}
+                            >
+                              {formatOrderStatus(ord.status)}
                             </span>
                           </div>
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-600">
-                            <span className="font-mono text-[11px]">#{ord.id}</span>
-                            <span className="tabular-nums">{new Date(ord.created_at).toLocaleString()}</span>
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-[var(--text-muted)]">
+                            <span className="font-mono text-xs">{ord.id}</span>
+                            <span className="tabular-nums">
+                              {new Date(ord.created_at).toLocaleString()}
+                            </span>
                             {ord.event_venue && <span>{ord.event_venue}</span>}
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-3 sm:flex-shrink-0">
-                          <span className="font-mono text-base font-bold tabular-nums text-zinc-950">
-                            {ord.total_kobo === 0 ? 'Free' : `₦${(ord.total_kobo / 100).toLocaleString()}`}
+                        <div className="flex flex-wrap items-center gap-3 sm:shrink-0">
+                          <span className="font-mono text-base font-bold tabular-nums text-[var(--text)]">
+                            {ord.total_kobo === 0
+                              ? 'Free'
+                              : `₦${(ord.total_kobo / 100).toLocaleString()}`}
                           </span>
 
                           {ord.status === 'PENDING' && (
                             <button
+                              type="button"
                               onClick={() => handleCancelOrder(ord.id)}
                               disabled={cancellingOrderId === ord.id}
-                              className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                              className="min-h-[40px] rounded-[var(--radius-md)] bg-[var(--danger-soft)] px-3.5 py-1.5 text-sm font-semibold text-[var(--danger)] transition-opacity hover:opacity-90 disabled:opacity-50"
                             >
-                              {cancellingOrderId === ord.id ? 'Cancelling...' : 'Cancel Hold'}
+                              {cancellingOrderId === ord.id ? 'Cancelling...' : 'Cancel hold'}
                             </button>
                           )}
 
                           <button
+                            type="button"
+                            aria-expanded={isExpanded}
                             onClick={() => setExpandedOrderId(isExpanded ? null : ord.id)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-100"
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--line)] bg-[var(--surface)] px-3.5 py-1.5 text-sm font-medium text-[var(--text)] transition-colors hover:bg-[var(--bg)]"
                           >
-                            <Receipt className="h-3.5 w-3.5" />
+                            <Receipt className="h-4 w-4" aria-hidden="true" />
                             <span>Receipt</span>
-                            {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                            {isExpanded ? (
+                              <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                            ) : (
+                              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                            )}
                           </button>
                         </div>
                       </div>
 
                       {isExpanded && (
-                        <div className="space-y-4 border-t border-zinc-100 bg-zinc-50/70 p-5 text-xs">
-                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div className="space-y-5 bg-[var(--bg)] p-5 text-sm">
+                          <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                             <div>
-                              <span className="block text-[11px] font-semibold uppercase text-zinc-500">Reference</span>
-                              <span className="font-mono text-zinc-900">{ord.payment_reference}</span>
+                              <dt className="text-xs font-medium text-[var(--text-muted)]">
+                                Reference
+                              </dt>
+                              <dd className="font-mono text-xs text-[var(--text)]">
+                                {ord.payment_reference}
+                              </dd>
                             </div>
                             <div>
-                              <span className="block text-[11px] font-semibold uppercase text-zinc-500">Attendee</span>
-                              <span className="text-zinc-900">
+                              <dt className="text-xs font-medium text-[var(--text-muted)]">
+                                Attendee
+                              </dt>
+                              <dd className="text-[var(--text)]">
                                 {ord.customer_name} ({ord.customer_email})
-                              </span>
+                              </dd>
                             </div>
                             <div>
-                              <span className="block text-[11px] font-semibold uppercase text-zinc-500">Payment</span>
-                              <span className="text-zinc-900">
+                              <dt className="text-xs font-medium text-[var(--text-muted)]">
+                                Payment
+                              </dt>
+                              <dd className="text-[var(--text)]">
                                 {ord.total_kobo === 0
-                                  ? 'Free Registration'
+                                  ? 'Free registration'
                                   : ord.payment_provider
-                                  ? `${ord.payment_provider} (${ord.payment_status || ord.status})`
-                                  : ord.status}
-                              </span>
+                                  ? `${ord.payment_provider} (${formatOrderStatus(
+                                      ord.payment_status || ord.status
+                                    )})`
+                                  : formatOrderStatus(ord.status)}
+                              </dd>
                             </div>
-                          </div>
+                          </dl>
 
                           {Array.isArray(ord.items) && ord.items.length > 0 && (
-                            <div className="overflow-hidden rounded-lg border border-zinc-200 bg-white">
-                              <table className="w-full text-left text-xs">
-                                <thead className="border-b border-zinc-100 bg-zinc-50 text-[11px] font-semibold uppercase text-zinc-600">
+                            <div className="overflow-x-auto rounded-[var(--radius-md)] border border-[var(--line)] bg-[var(--surface)]">
+                              <table className="w-full text-left text-sm">
+                                <thead className="border-b border-[var(--line)] text-xs font-semibold text-[var(--text-muted)]">
                                   <tr>
-                                    <th className="px-3.5 py-2">Ticket Tier</th>
-                                    <th className="px-3.5 py-2 text-center">Qty</th>
-                                    <th className="px-3.5 py-2 text-right">Unit Price</th>
-                                    <th className="px-3.5 py-2 text-right">Line Total</th>
+                                    <th className="px-4 py-2.5">Ticket tier</th>
+                                    <th className="px-4 py-2.5 text-center">Qty</th>
+                                    <th className="px-4 py-2.5 text-right">Unit price</th>
+                                    <th className="px-4 py-2.5 text-right">Line total</th>
                                   </tr>
                                 </thead>
-                                <tbody className="divide-y divide-zinc-100">
+                                <tbody className="divide-y divide-[var(--line)]">
                                   {ord.items.map((item) => (
                                     <tr key={item.id}>
-                                      <td className="px-3.5 py-2 font-medium text-zinc-900">{item.ticket_type_name}</td>
-                                      <td className="px-3.5 py-2 text-center font-mono tabular-nums text-zinc-700">
+                                      <td className="px-4 py-2.5 font-medium text-[var(--text)]">
+                                        {item.ticket_type_name}
+                                      </td>
+                                      <td className="px-4 py-2.5 text-center font-mono tabular-nums text-[var(--text-muted)]">
                                         {item.quantity}
                                       </td>
-                                      <td className="px-3.5 py-2 text-right font-mono tabular-nums text-zinc-700">
+                                      <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[var(--text-muted)]">
                                         {item.unit_price_kobo === 0
                                           ? 'Free'
                                           : `₦${(item.unit_price_kobo / 100).toLocaleString()}`}
                                       </td>
-                                      <td className="px-3.5 py-2 text-right font-mono font-semibold tabular-nums text-zinc-950">
+                                      <td className="px-4 py-2.5 text-right font-mono font-semibold tabular-nums text-[var(--text)]">
                                         {item.subtotal_kobo === 0
                                           ? 'Free'
                                           : `₦${(item.subtotal_kobo / 100).toLocaleString()}`}
@@ -1117,27 +1166,31 @@ export default function App() {
                             </div>
                           )}
 
-                          <div className="ml-auto max-w-xs space-y-1.5 text-xs">
-                            <div className="flex justify-between text-zinc-600">
+                          <div className="ml-auto max-w-xs space-y-1.5 text-sm">
+                            <div className="flex justify-between text-[var(--text-muted)]">
                               <span>Subtotal</span>
-                              <span className="font-mono tabular-nums">₦{(ord.subtotal_kobo / 100).toLocaleString()}</span>
+                              <span className="font-mono tabular-nums">
+                                ₦{(ord.subtotal_kobo / 100).toLocaleString()}
+                              </span>
                             </div>
-                            <div className="flex justify-between text-zinc-600">
+                            <div className="flex justify-between text-[var(--text-muted)]">
                               <span>Platform fee</span>
                               <span className="font-mono tabular-nums">
                                 ₦{(ord.platform_fee_kobo / 100).toLocaleString()}
                               </span>
                             </div>
-                            <div className="flex justify-between text-zinc-600">
+                            <div className="flex justify-between text-[var(--text-muted)]">
                               <span>Processing fee</span>
                               <span className="font-mono tabular-nums">
                                 ₦{(ord.processing_fee_kobo / 100).toLocaleString()}
                               </span>
                             </div>
-                            <div className="flex justify-between border-t border-zinc-200 pt-1.5 text-sm font-bold text-zinc-950">
+                            <div className="flex justify-between border-t border-[var(--line)] pt-2 text-base font-bold text-[var(--text)]">
                               <span>Total</span>
                               <span className="font-mono tabular-nums">
-                                {ord.total_kobo === 0 ? 'Free' : `₦${(ord.total_kobo / 100).toLocaleString()}`}
+                                {ord.total_kobo === 0
+                                  ? 'Free'
+                                  : `₦${(ord.total_kobo / 100).toLocaleString()}`}
                               </span>
                             </div>
                           </div>
@@ -1145,17 +1198,21 @@ export default function App() {
                           {ord.status === 'PAID' && ord.tickets && ord.tickets.length > 0 && (
                             <div className="flex justify-end">
                               <button
+                                type="button"
                                 onClick={() => setMyTicketsTab('tickets')}
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                                className="inline-flex min-h-[40px] items-center gap-2 rounded-[var(--radius-md)] bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                               >
-                                <QrCode className="h-3.5 w-3.5" />
-                                <span>View {ord.tickets.length} QR {ord.tickets.length === 1 ? 'Pass' : 'Passes'}</span>
+                                <QrCode className="h-4 w-4" aria-hidden="true" />
+                                <span>
+                                  View {ord.tickets.length} QR{' '}
+                                  {ord.tickets.length === 1 ? 'pass' : 'passes'}
+                                </span>
                               </button>
                             </div>
                           )}
                         </div>
                       )}
-                    </div>
+                    </article>
                   );
                 })}
               </div>
@@ -1163,175 +1220,195 @@ export default function App() {
           </div>
         )}
 
-        {/* VIEW 4: ORGANIZER STUDIO */}
-        {role !== 'ADMIN' && currentView === 'organizer-dashboard' && (
-          <div className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6 lg:px-8">
-            <div className="flex flex-col justify-between gap-4 border-b border-zinc-200 pb-5 sm:flex-row sm:items-center">
-              <div>
-                <h1 className="text-2xl font-extrabold text-zinc-950">Organizer Studio</h1>
-                <p className="text-xs text-zinc-600">Manage events, export attendee rosters, track sales, and check in guests</p>
+        {/* HOST STUDIO */}
+        {currentView === 'organizer-dashboard' && (
+          <div className="animate-view-enter mx-auto max-w-7xl space-y-10 px-4 py-10 sm:px-6 lg:px-8">
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+              <div className="space-y-1">
+                <h1 className="font-display text-3xl font-bold tracking-tight text-[var(--text)]">
+                  Host Studio
+                </h1>
+                <p className="text-sm text-[var(--text-muted)]">
+                  Manage event listings, attendee rosters, sales, and door check-ins.
+                </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <button
+                  type="button"
+                  aria-pressed={scannerOpen}
                   onClick={() => setScannerOpen(!scannerOpen)}
-                  className={`flex items-center space-x-2 rounded-lg border px-4 py-2.5 text-xs font-semibold transition ${
+                  className={`inline-flex min-h-[44px] items-center gap-2 rounded-[var(--radius-md)] border px-4 py-2 text-sm font-semibold transition-colors ${
                     scannerOpen
-                      ? 'border-teal-700 bg-teal-700 text-white'
-                      : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100'
+                      ? 'border-[var(--text)] bg-[var(--text)] text-white'
+                      : 'border-[var(--line)] bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--surface-alt)]'
                   }`}
                 >
-                  <QrCode className="h-4 w-4" />
-                  <span>{scannerOpen ? 'Close Scanner' : 'Check-In Scanner'}</span>
+                  <QrCode className="h-4 w-4" aria-hidden="true" />
+                  <span>{scannerOpen ? 'Close scanner' : 'Check-in scanner'}</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => {
                     setEditingEvent(null);
                     setCreateEventModalOpen(true);
                   }}
-                  className="flex items-center space-x-2 rounded-lg bg-teal-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-teal-800"
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-[var(--radius-md)] bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                 >
-                  <Plus className="h-4 w-4" />
-                  <span>Create Event</span>
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  <span>Create event</span>
                 </button>
               </div>
             </div>
 
             {organizerError && (
-              <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-xs font-medium text-rose-800">
+              <div
+                role="alert"
+                className="rounded-[var(--radius-md)] bg-[var(--danger-soft)] p-4 text-sm font-medium text-[var(--danger)]"
+              >
                 {organizerError}
               </div>
             )}
 
-            {/* Live Camera & Manual Scanner */}
             {scannerOpen && (
               <OrganizerScanner
                 token={userToken}
-                onAuthExpired={() => handleAuthExpired('Your session expired. Please sign in again.')}
+                onAuthExpired={() => handleAuthExpired('Your session expired. Sign in again.')}
               />
             )}
 
-            {/* Analytics Metric Cards */}
+            {/* Open typographic ledger of metrics */}
             {organizerAnalytics && (
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
-                <div className="space-y-1 rounded-lg border border-zinc-200 bg-white p-4">
-                  <span className="text-[11px] font-bold uppercase text-zinc-600">Total Revenue</span>
-                  <p className="font-mono text-lg font-bold tabular-nums text-teal-800">
+              <dl className="grid grid-cols-2 gap-x-6 gap-y-6 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] p-6 sm:grid-cols-3 lg:grid-cols-6">
+                <div className="space-y-1">
+                  <dt className="text-xs font-medium text-[var(--text-muted)]">Total revenue</dt>
+                  <dd className="font-mono text-xl font-bold tabular-nums text-[var(--text)]">
                     ₦{((organizerAnalytics.total_revenue_kobo || 0) / 100).toLocaleString()}
-                  </p>
+                  </dd>
                 </div>
-
-                <div className="space-y-1 rounded-lg border border-zinc-200 bg-white p-4">
-                  <span className="text-[11px] font-bold uppercase text-zinc-600">Tickets Sold</span>
-                  <p className="font-mono text-lg font-bold tabular-nums text-zinc-950">
+                <div className="space-y-1">
+                  <dt className="text-xs font-medium text-[var(--text-muted)]">Tickets sold</dt>
+                  <dd className="font-mono text-xl font-bold tabular-nums text-[var(--text)]">
                     {organizerAnalytics.tickets_sold || 0}
-                  </p>
+                  </dd>
                 </div>
-
-                <div className="space-y-1 rounded-lg border border-zinc-200 bg-white p-4">
-                  <span className="text-[11px] font-bold uppercase text-zinc-600">Stock Remaining</span>
-                  <p className="font-mono text-lg font-bold tabular-nums text-amber-800">
+                <div className="space-y-1">
+                  <dt className="text-xs font-medium text-[var(--text-muted)]">Stock remaining</dt>
+                  <dd className="font-mono text-xl font-bold tabular-nums text-[var(--info)]">
                     {organizerAnalytics.tickets_remaining || 0}
-                  </p>
+                  </dd>
                 </div>
-
-                <div className="space-y-1 rounded-lg border border-zinc-200 bg-white p-4">
-                  <span className="text-[11px] font-bold uppercase text-zinc-600">Checked In</span>
-                  <p className="font-mono text-lg font-bold tabular-nums text-teal-800">
+                <div className="space-y-1">
+                  <dt className="text-xs font-medium text-[var(--text-muted)]">Checked in</dt>
+                  <dd className="font-mono text-xl font-bold tabular-nums text-[var(--success)]">
                     {organizerAnalytics.total_attendees_scanned || 0}
-                  </p>
+                  </dd>
                 </div>
-
-                <div className="space-y-1 rounded-lg border border-zinc-200 bg-white p-4">
-                  <span className="text-[11px] font-bold uppercase text-zinc-600">Conversion Rate</span>
-                  <p className="font-mono text-lg font-bold tabular-nums text-teal-800">
+                <div className="space-y-1">
+                  <dt className="text-xs font-medium text-[var(--text-muted)]">Conversion</dt>
+                  <dd className="font-mono text-xl font-bold tabular-nums text-[var(--text)]">
                     {organizerAnalytics.conversion_rate || 0}%
-                  </p>
+                  </dd>
                 </div>
-
-                <div className="space-y-1 rounded-lg border border-zinc-200 bg-white p-4">
-                  <span className="text-[11px] font-bold uppercase text-zinc-600">Total Orders</span>
-                  <p className="font-mono text-lg font-bold tabular-nums text-zinc-900">
+                <div className="space-y-1">
+                  <dt className="text-xs font-medium text-[var(--text-muted)]">Orders</dt>
+                  <dd className="font-mono text-xl font-bold tabular-nums text-[var(--text)]">
                     {organizerAnalytics.total_orders || 0}
-                  </p>
+                  </dd>
                 </div>
-              </div>
+              </dl>
             )}
 
-            {/* Your Events Management Table */}
-            <div className="space-y-4 rounded-xl border border-zinc-200 bg-white p-6 shadow-sm">
-              <div className="flex items-center justify-between">
-                <h2 className="text-base font-bold text-zinc-950">Your Events ({organizerEvents.length})</h2>
+            {/* Events management table */}
+            <section className="space-y-4 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] p-6">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="font-display text-xl font-bold text-[var(--text)]">
+                  Your events ({organizerEvents.length})
+                </h2>
                 <button
+                  type="button"
                   onClick={fetchOrganizerData}
                   aria-label="Refresh organizer events"
-                  className="rounded-lg border border-zinc-200 p-1.5 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950"
+                  className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-[var(--radius-md)] border border-[var(--line)] text-[var(--text)] transition-colors hover:bg-[var(--bg)]"
                 >
-                  <RefreshCw className="h-4 w-4" />
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
 
               {organizerEvents.length === 0 ? (
-                <div className="space-y-3 rounded-lg border border-dashed border-zinc-300 bg-zinc-50 py-12 text-center">
-                  <Calendar className="mx-auto h-9 w-9 text-zinc-400" />
-                  <p className="text-sm font-semibold text-zinc-700">You haven&apos;t created any events yet.</p>
+                <div className="space-y-3 rounded-[var(--radius-md)] bg-[var(--bg)] py-12 text-center">
+                  <Calendar className="mx-auto h-9 w-9 text-[var(--text-muted)]" aria-hidden="true" />
+                  <p className="text-base font-semibold text-[var(--text)]">
+                    You have not created any events yet.
+                  </p>
                   <button
+                    type="button"
                     onClick={() => {
                       setEditingEvent(null);
                       setCreateEventModalOpen(true);
                     }}
-                    className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                    className="min-h-[44px] rounded-[var(--radius-md)] bg-[var(--accent)] px-5 py-2.5 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                   >
-                    Create Your First Event
+                    Create your first event
                   </button>
                 </div>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[760px] text-left text-xs text-zinc-700">
-                    <thead className="border-b border-zinc-200 bg-zinc-50 text-[11px] font-semibold uppercase text-zinc-600">
+                  <table className="w-full min-w-[780px] text-left text-sm">
+                    <thead className="border-b border-[var(--line)] text-xs font-semibold text-[var(--text-muted)]">
                       <tr>
-                        <th className="p-3">Event</th>
-                        <th className="p-3">Sales Progress</th>
+                        <th className="py-3 pr-3">Event</th>
+                        <th className="p-3">Sales</th>
                         <th className="p-3">Status</th>
                         <th className="p-3 text-right">Revenue</th>
-                        <th className="p-3 text-right">Actions</th>
+                        <th className="py-3 pl-3 text-right">Actions</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-zinc-100">
+                    <tbody className="divide-y divide-[var(--line)]">
                       {organizerEvents.map((evt) => {
                         const totalCap =
                           evt.ticket_types?.reduce((sum, tt) => sum + tt.quantity_available, 0) ||
                           evt.max_capacity ||
                           0;
-                        const pct = totalCap > 0 ? Math.min(100, Math.round((evt.sold_count / totalCap) * 100)) : 0;
-                        const canDelete = evt.sold_count === 0 && evt.reserved_count === 0 && evt.order_count === 0;
-                        const statusStyle = EVENT_STATUS_STYLES[evt.status] || 'border-zinc-200 bg-zinc-100 text-zinc-700';
+                        const pct =
+                          totalCap > 0 ? Math.min(100, Math.round((evt.sold_count / totalCap) * 100)) : 0;
+                        const canDelete =
+                          evt.sold_count === 0 && evt.reserved_count === 0 && evt.order_count === 0;
+                        const statusStyle =
+                          EVENT_STATUS_STYLES[evt.status] ||
+                          'border-[var(--line)] bg-[var(--surface-alt)] text-[var(--text-muted)]';
 
                         return (
-                          <tr key={evt.id} className="hover:bg-zinc-50/70">
-                            <td className="p-3">
-                              <p className="font-bold text-zinc-950">{evt.title}</p>
-                              <p className="text-[11px] text-zinc-600">
-                                {new Date(evt.start_date).toLocaleDateString()} · {evt.venue}, {evt.city}
+                          <tr key={evt.id} className="hover:bg-[var(--bg)]/50">
+                            <td className="py-3.5 pr-3">
+                              <p className="font-semibold text-[var(--text)]">{evt.title}</p>
+                              <p className="text-xs text-[var(--text-muted)]">
+                                {new Date(evt.start_date).toLocaleDateString('en-NG', {
+                                  day: 'numeric',
+                                  month: 'short',
+                                  year: 'numeric',
+                                })}
+                                {', '}
+                                {evt.venue}, {evt.city}
                               </p>
                             </td>
                             <td className="p-3">
-                              <div className="w-40 space-y-1">
-                                <div className="flex justify-between font-mono text-[11px] tabular-nums">
-                                  <span className="font-semibold text-zinc-900">
+                              <div className="w-40 space-y-1.5">
+                                <div className="flex justify-between font-mono text-xs tabular-nums">
+                                  <span className="font-semibold text-[var(--text)]">
                                     {evt.sold_count} / {totalCap}
                                   </span>
-                                  <span className="text-zinc-500">{pct}%</span>
+                                  <span className="text-[var(--text-muted)]">{pct}%</span>
                                 </div>
-                                <div className="h-1.5 overflow-hidden rounded-full bg-zinc-200">
+                                <div className="h-1.5 overflow-hidden rounded-full bg-[var(--surface-alt)]">
                                   <div
-                                    className="h-full rounded-full bg-teal-600 transition-all"
+                                    className="h-full rounded-full bg-[var(--accent)] transition-transform duration-300"
                                     style={{ width: `${pct}%` }}
                                   />
                                 </div>
                                 {evt.reserved_count > 0 && (
-                                  <span className="block text-[10px] font-medium text-amber-800">
+                                  <span className="block text-xs text-[var(--info)]">
                                     {evt.reserved_count} held in checkout
                                   </span>
                                 )}
@@ -1342,8 +1419,10 @@ export default function App() {
                                 aria-label={`Status for ${evt.title}`}
                                 value={evt.status}
                                 disabled={updatingEventId === evt.id}
-                                onChange={(e) => handleEventStatusChange(evt.id, e.target.value as EventStatus)}
-                                className={`rounded-md border px-2.5 py-1 text-[11px] font-bold focus:outline-none ${statusStyle}`}
+                                onChange={(e) =>
+                                  handleEventStatusChange(evt.id, e.target.value as EventStatus)
+                                }
+                                className={`min-h-[38px] rounded-[var(--radius-sm)] border px-2.5 py-1 text-xs font-semibold ${statusStyle}`}
                               >
                                 <option value="PUBLISHED">Published</option>
                                 <option value="DRAFT">Draft</option>
@@ -1351,56 +1430,62 @@ export default function App() {
                                 <option value="CANCELLED">Cancelled</option>
                               </select>
                             </td>
-                            <td className="p-3 text-right font-mono font-bold tabular-nums text-teal-800">
+                            <td className="p-3 text-right font-mono font-semibold tabular-nums text-[var(--text)]">
                               ₦{(evt.revenue_kobo / 100).toLocaleString()}
                             </td>
-                            <td className="p-3">
+                            <td className="py-3 pl-3">
                               <div className="flex items-center justify-end gap-1.5">
                                 <button
+                                  type="button"
                                   onClick={() => setRosterEvent({ id: evt.id, title: evt.title })}
-                                  className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100"
+                                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--text)] transition-colors hover:bg-[var(--bg)]"
                                 >
-                                  <Users className="h-3.5 w-3.5" />
+                                  <Users className="h-3.5 w-3.5" aria-hidden="true" />
                                   <span>Attendees</span>
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={() => {
                                     setEditingEvent(evt);
                                     setCreateEventModalOpen(true);
                                   }}
-                                  className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100"
+                                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--text)] transition-colors hover:bg-[var(--bg)]"
                                 >
-                                  <Edit3 className="h-3.5 w-3.5" />
+                                  <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                                   <span>Edit</span>
                                 </button>
                                 {confirmDeleteEventId === evt.id ? (
                                   <div className="inline-flex items-center gap-1">
                                     <button
+                                      type="button"
                                       onClick={() => handleDeleteEvent(evt.id)}
                                       disabled={updatingEventId === evt.id}
-                                      className="rounded-md bg-rose-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+                                      className="min-h-[38px] rounded-[var(--radius-sm)] bg-[var(--danger)] px-2.5 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
                                     >
                                       Confirm
                                     </button>
                                     <button
+                                      type="button"
                                       onClick={() => setConfirmDeleteEventId(null)}
-                                      className="rounded-md border border-zinc-200 px-2 py-1.5 text-[11px] font-semibold text-zinc-600 hover:bg-zinc-100"
+                                      className="min-h-[38px] rounded-[var(--radius-sm)] border border-[var(--line)] px-2.5 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--bg)]"
                                     >
                                       No
                                     </button>
                                   </div>
                                 ) : (
                                   <button
+                                    type="button"
                                     onClick={() => setConfirmDeleteEventId(evt.id)}
                                     disabled={!canDelete || updatingEventId === evt.id}
+                                    aria-label={`Delete ${evt.title}`}
                                     title={
                                       canDelete
                                         ? 'Delete event'
-                                        : 'Events with sold tickets or orders cannot be deleted — change status instead.'
+                                        : 'Events with sold tickets or orders cannot be deleted; change status instead.'
                                     }
-                                    className="rounded-md border border-zinc-200 bg-white p-1.5 text-zinc-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-35"
+                                    className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-[var(--radius-sm)] border border-[var(--line)] bg-[var(--surface)] text-[var(--text-muted)] transition-colors hover:border-[var(--danger)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] disabled:opacity-35"
                                   >
-                                    <Trash2 className="h-3.5 w-3.5" />
+                                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                                   </button>
                                 )}
                               </div>
@@ -1412,53 +1497,61 @@ export default function App() {
                   </table>
                 </div>
               )}
-            </div>
+            </section>
 
-            {/* Recent Orders & Refunds Table */}
+            {/* Recent customer transactions */}
             {Array.isArray(organizerAnalytics?.recent_transactions) &&
               organizerAnalytics.recent_transactions.length > 0 && (
-                <div className="space-y-4 rounded-xl border border-zinc-200 bg-white p-6 shadow-sm">
-                  <h3 className="text-base font-bold text-zinc-950">Recent Customer Transactions</h3>
+                <section className="space-y-4 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] p-6">
+                  <h2 className="font-display text-xl font-bold text-[var(--text)]">
+                    Recent transactions
+                  </h2>
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs text-zinc-700">
-                      <thead className="border-b border-zinc-200 bg-zinc-50 text-[11px] font-semibold uppercase text-zinc-600">
+                    <table className="w-full min-w-[680px] text-left text-sm">
+                      <thead className="border-b border-[var(--line)] text-xs font-semibold text-[var(--text-muted)]">
                         <tr>
-                          <th className="p-3">Order ID</th>
+                          <th className="py-3 pr-3">Order</th>
                           <th className="p-3">Customer</th>
                           <th className="p-3">Event</th>
-                          <th className="p-3">Amount</th>
+                          <th className="p-3 text-right">Amount</th>
                           <th className="p-3">Status</th>
-                          <th className="p-3 text-right">Actions</th>
+                          <th className="py-3 pl-3 text-right">Actions</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-zinc-100 font-mono">
+                      <tbody className="divide-y divide-[var(--line)]">
                         {organizerAnalytics.recent_transactions.map((ord: Order) => (
-                          <tr key={ord.id} className="hover:bg-zinc-50/70">
-                            <td className="p-3 font-semibold text-teal-800">{ord.id}</td>
-                            <td className="p-3 font-sans text-zinc-900">{ord.customer_name}</td>
-                            <td className="max-w-xs truncate p-3 font-sans text-zinc-700">{ord.event_title}</td>
-                            <td className="p-3 font-bold tabular-nums text-teal-800">
+                          <tr key={ord.id} className="hover:bg-[var(--bg)]/50">
+                            <td className="py-3 pr-3 font-mono text-xs font-medium text-[var(--text)]">
+                              {ord.id}
+                            </td>
+                            <td className="p-3 text-[var(--text)]">{ord.customer_name}</td>
+                            <td className="max-w-xs truncate p-3 text-[var(--text-muted)]">
+                              {ord.event_title}
+                            </td>
+                            <td className="p-3 text-right font-mono font-semibold tabular-nums text-[var(--text)]">
                               ₦{(ord.total_kobo / 100).toLocaleString()}
                             </td>
                             <td className="p-3">
                               <span
-                                className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
-                                  ORDER_STATUS_STYLES[ord.status] || 'border-zinc-200 bg-zinc-100 text-zinc-700'
+                                className={`rounded-[var(--radius-sm)] px-2.5 py-0.5 text-xs font-semibold ${
+                                  ORDER_STATUS_STYLES[ord.status] ||
+                                  'bg-[var(--surface-alt)] text-[var(--text-muted)]'
                                 }`}
                               >
-                                {ord.status}
+                                {formatOrderStatus(ord.status)}
                               </span>
                             </td>
-                            <td className="p-3 text-right">
+                            <td className="py-3 pl-3 text-right">
                               {ord.status === 'PAID' && (
                                 <button
+                                  type="button"
                                   onClick={() => {
                                     setOrderToRefund(ord);
                                     setRefundModalOpen(true);
                                   }}
-                                  className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 font-sans text-[11px] font-semibold text-amber-800 transition hover:bg-amber-100"
+                                  className="min-h-[38px] rounded-[var(--radius-sm)] bg-[var(--danger-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--danger)] transition-opacity hover:opacity-90"
                                 >
-                                  Refund Order
+                                  Refund order
                                 </button>
                               )}
                             </td>
@@ -1467,102 +1560,147 @@ export default function App() {
                       </tbody>
                     </table>
                   </div>
-                </div>
+                </section>
               )}
           </div>
         )}
 
-        {/* VIEW 6: PAYMENT STATUS CALLBACK PAGE */}
-        {role !== 'ADMIN' && currentView === 'payment-status' && (
-          <div className="mx-auto my-16 max-w-md px-4">
-            <div className="space-y-6 rounded-xl border border-zinc-200 bg-white p-8 text-center shadow-sm">
+        {/* IN-APP SANDBOX TEST PAYMENT */}
+        {currentView === 'sandbox-payment' && sandboxPayment && (
+          <SandboxPaymentView
+            order={sandboxPayment.order}
+            provider={sandboxPayment.provider}
+            token={userToken}
+            onRefreshToken={getIdToken}
+            onAuthExpired={() => handleAuthExpired('Your session expired. Sign in again.')}
+            onSuccess={(_paidOrder, count) => {
+              setSandboxPayment(null);
+              setSelectedQuantities({});
+              fetchEvents();
+              fetchMyTickets();
+              fetchMyOrders();
+              setMyTicketsTab('tickets');
+              setGlobalNotice({
+                type: 'success',
+                message: `Payment confirmed. ${count} QR ${count === 1 ? 'pass is' : 'passes are'} ready in My tickets.`,
+              });
+              setCurrentView('my-tickets');
+            }}
+            onCancelled={(message) => {
+              setSandboxPayment(null);
+              fetchEvents();
+              setGlobalNotice({ type: 'info', message });
+              setCurrentView(activeEventDetail ? 'event-detail' : 'events');
+            }}
+          />
+        )}
+
+        {/* PAYMENT STATUS CALLBACK */}
+        {currentView === 'payment-status' && (
+          <div className="animate-view-enter mx-auto my-16 max-w-md px-4">
+            <div className="space-y-6 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] p-8 text-center">
               {paymentStatusLoading ? (
                 <div className="space-y-3 py-4">
-                  <RefreshCw className="mx-auto h-8 w-8 animate-spin text-teal-700" />
-                  <h2 className="text-xl font-bold text-zinc-950">Verifying Payment...</h2>
-                  <p className="text-xs text-zinc-600">
-                    Checking order reference <span className="font-mono">{paymentStatusRef}</span>
+                  <RefreshCw
+                    className="mx-auto h-7 w-7 animate-spin text-[var(--accent)]"
+                    aria-hidden="true"
+                  />
+                  <h1 className="font-display text-2xl font-bold text-[var(--text)]">
+                    Verifying payment
+                  </h1>
+                  <p className="text-sm text-[var(--text-muted)]">
+                    Checking order reference <span className="font-mono text-xs">{paymentStatusRef}</span>
                   </p>
                 </div>
               ) : paymentStatusError ? (
                 <div className="space-y-4">
-                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-rose-200 bg-rose-50 text-rose-700">
-                    <AlertCircle className="h-7 w-7" />
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--danger-soft)] text-[var(--danger)]">
+                    <AlertCircle className="h-6 w-6" aria-hidden="true" />
                   </div>
                   <div className="space-y-1.5">
-                    <h2 className="text-xl font-bold text-zinc-950">Verification Incomplete</h2>
-                    <p className="text-xs leading-relaxed text-zinc-600">{paymentStatusError}</p>
+                    <h1 className="font-display text-2xl font-bold text-[var(--text)]">
+                      Verification incomplete
+                    </h1>
+                    <p className="text-sm leading-relaxed text-[var(--text-muted)]">
+                      {paymentStatusError}
+                    </p>
                   </div>
                   <div className="flex flex-col gap-2">
                     <button
-                      onClick={() => {
-                        setAuthModalOpen(true);
-                      }}
-                      className="w-full rounded-lg bg-teal-700 py-2.5 text-sm font-semibold text-white hover:bg-teal-800"
+                      type="button"
+                      onClick={() => setAuthModalOpen(true)}
+                      className="min-h-[44px] w-full rounded-[var(--radius-md)] bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
                     >
-                      Sign In &amp; Check My Tickets
+                      Sign in and check tickets
                     </button>
                     <button
+                      type="button"
                       onClick={() => setCurrentView('events')}
-                      className="w-full py-2 text-xs text-zinc-600 hover:text-zinc-900"
+                      className="min-h-[40px] w-full py-2 text-sm text-[var(--text-muted)] hover:text-[var(--text)]"
                     >
-                      Back to Events
+                      Back to events
                     </button>
                   </div>
                 </div>
               ) : paymentStatusData?.status === 'PAID' ? (
                 <>
-                  <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border border-teal-200 bg-teal-50 text-teal-700">
-                    <CheckCircle2 className="h-8 w-8" />
+                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[var(--success-soft)] text-[var(--success)]">
+                    <CheckCircle2 className="h-7 w-7" aria-hidden="true" />
                   </div>
 
-                  <div className="space-y-2">
-                    <h2 className="text-2xl font-bold text-zinc-950">Payment Confirmed!</h2>
-                    <p className="text-xs text-zinc-600">
-                      Your ticket passes have been generated and emailed to your inbox.
+                  <div className="space-y-1.5">
+                    <h1 className="font-display text-2xl font-bold text-[var(--text)]">
+                      Payment confirmed
+                    </h1>
+                    <p className="text-sm text-[var(--text-muted)]">
+                      Your passes are ready in My tickets and a receipt has been sent to your email.
                     </p>
                   </div>
 
                   {paymentStatusData?.order && (
-                    <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-4 text-left font-mono text-xs">
-                      <div className="flex justify-between text-zinc-600">
-                        <span>Order Reference</span>
-                        <span className="text-zinc-950">{paymentStatusData.order.payment_reference}</span>
+                    <dl className="space-y-2 rounded-[var(--radius-md)] bg-[var(--bg)] p-4 text-left text-sm">
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-[var(--text-muted)]">Reference</dt>
+                        <dd className="font-mono text-xs text-[var(--text)]">
+                          {paymentStatusData.order.payment_reference}
+                        </dd>
                       </div>
-                      <div className="flex justify-between text-zinc-600">
-                        <span>Tickets Issued</span>
-                        <span className="font-bold text-teal-800">
-                          {paymentStatusData.tickets?.length || 0} Passes
-                        </span>
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-[var(--text-muted)]">Passes issued</dt>
+                        <dd className="font-mono font-semibold tabular-nums text-[var(--text)]">
+                          {paymentStatusData.tickets?.length || 0}
+                        </dd>
                       </div>
-                    </div>
+                    </dl>
                   )}
 
                   <button
+                    type="button"
                     onClick={() => setCurrentView('my-tickets')}
-                    className="w-full rounded-lg bg-teal-700 py-3.5 text-sm font-bold text-white shadow-sm transition hover:bg-teal-800"
+                    className="min-h-[48px] w-full rounded-[var(--radius-md)] bg-[var(--accent)] px-4 py-3 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                   >
-                    View My Tickets &amp; QR Codes
+                    View my tickets
                   </button>
                 </>
               ) : (
                 <div className="space-y-4">
-                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-amber-200 bg-amber-50 text-amber-700">
-                    <AlertCircle className="h-7 w-7" />
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--info-soft)] text-[var(--info)]">
+                    <AlertCircle className="h-6 w-6" aria-hidden="true" />
                   </div>
                   <div className="space-y-1.5">
-                    <h2 className="text-xl font-bold text-zinc-950">
-                      Order Status: {paymentStatusData?.status || 'PENDING'}
-                    </h2>
-                    <p className="text-xs leading-relaxed text-zinc-600">
-                      We have not confirmed a completed payment for this order yet. Check My Tickets shortly or return to browse events.
+                    <h1 className="font-display text-2xl font-bold text-[var(--text)]">
+                      Order status: {formatOrderStatus(paymentStatusData?.status || 'PENDING')}
+                    </h1>
+                    <p className="text-sm leading-relaxed text-[var(--text-muted)]">
+                      Payment has not settled yet. Check My tickets shortly or return to browse events.
                     </p>
                   </div>
                   <button
+                    type="button"
                     onClick={() => setCurrentView('my-tickets')}
-                    className="w-full rounded-lg bg-teal-700 py-2.5 text-sm font-semibold text-white hover:bg-teal-800"
+                    className="min-h-[44px] w-full rounded-[var(--radius-md)] bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
                   >
-                    Go to My Tickets
+                    Go to my tickets
                   </button>
                 </div>
               )}
@@ -1571,25 +1709,20 @@ export default function App() {
         )}
       </main>
 
-      <footer className={role === 'ADMIN' ? 'border-t border-slate-200 bg-white' : 'border-t border-zinc-200 bg-white'}>
-        <div className="mx-auto flex max-w-7xl flex-col gap-2 px-4 py-6 text-xs text-zinc-600 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
-          <span className="font-semibold text-zinc-800">
-            {role === 'ADMIN' ? 'TicketWave Admin Console' : 'TicketWave'}
-          </span>
-          <span>
-            {role === 'ADMIN' ? 'Platform oversight, moderation & audit trails.' : 'Secure ticketing for events that matter.'}
-          </span>
+      <footer className="mt-16 border-t border-[var(--line)] bg-[var(--surface)]">
+        <div className="mx-auto flex max-w-7xl flex-col gap-2 px-4 py-6 text-sm text-[var(--text-muted)] sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
+          <span className="font-display font-bold text-[var(--text)]">TicketWave</span>
+          <span>Digital box office for live events and local gatherings.</span>
         </div>
       </footer>
 
-      {/* MODALS */}
       <AuthModal
         isOpen={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
         onSuccess={(u, t) => handleAuthSuccess(u, t)}
       />
 
-      {role !== 'ADMIN' && activeEventDetail && (
+      {activeEventDetail && (
         <CheckoutModal
           isOpen={checkoutModalOpen}
           onClose={() => setCheckoutModalOpen(false)}
@@ -1597,11 +1730,17 @@ export default function App() {
           selectedTickets={selectedCheckoutItems}
           user={user}
           token={userToken}
+          onRefreshToken={getIdToken}
           onRequireAuth={() => {
             setCheckoutModalOpen(false);
             setAuthModalOpen(true);
           }}
+          onOpenSandboxPayment={(order, prov) => {
+            setSandboxPayment({ order, provider: prov });
+            setCurrentView('sandbox-payment');
+          }}
           onOrderComplete={() => {
+            setSelectedQuantities({});
             fetchEvents();
             fetchMyTickets();
             fetchMyOrders();
@@ -1611,22 +1750,20 @@ export default function App() {
         />
       )}
 
-      {role !== 'ADMIN' && (
-        <OrganizerCreateEventModal
-          isOpen={createEventModalOpen}
-          onClose={() => {
-            setCreateEventModalOpen(false);
-            setEditingEvent(null);
-          }}
-          token={userToken}
-          editingEvent={editingEvent}
-          onAuthExpired={() => handleAuthExpired('Your session expired. Please sign in again.')}
-          onSuccess={() => {
-            fetchEvents();
-            if (currentView === 'organizer-dashboard') fetchOrganizerData();
-          }}
-        />
-      )}
+      <OrganizerCreateEventModal
+        isOpen={createEventModalOpen}
+        onClose={() => {
+          setCreateEventModalOpen(false);
+          setEditingEvent(null);
+        }}
+        token={userToken}
+        editingEvent={editingEvent}
+        onAuthExpired={() => handleAuthExpired('Your session expired. Sign in again.')}
+        onSuccess={() => {
+          fetchEvents();
+          if (currentView === 'organizer-dashboard') fetchOrganizerData();
+        }}
+      />
 
       <AttendeeRosterModal
         isOpen={Boolean(rosterEvent)}
@@ -1634,7 +1771,7 @@ export default function App() {
         eventId={rosterEvent?.id || null}
         eventTitle={rosterEvent?.title || ''}
         token={userToken}
-        onAuthExpired={() => handleAuthExpired('Your session expired. Please sign in again.')}
+        onAuthExpired={() => handleAuthExpired('Your session expired. Sign in again.')}
       />
 
       <RefundModal
@@ -1642,7 +1779,7 @@ export default function App() {
         onClose={() => setRefundModalOpen(false)}
         order={orderToRefund}
         token={userToken}
-        onAuthExpired={() => handleAuthExpired('Your session expired. Please sign in again.')}
+        onAuthExpired={() => handleAuthExpired('Your session expired. Sign in again.')}
         onSuccess={() => {
           if (currentView === 'organizer-dashboard') fetchOrganizerData();
         }}

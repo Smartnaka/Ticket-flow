@@ -25,6 +25,9 @@ const DEFAULT_TIERS = [
   { name: 'VIP Pass', price: '15000', quantity: '50', max_per_customer: '3', description: 'VIP seating and lounge access' },
 ];
 
+const FIELD_CLASS =
+  'min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--line-strong)] bg-[var(--surface)] px-3.5 py-2 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)]';
+
 export const OrganizerCreateEventModal: React.FC<OrganizerCreateEventModalProps> = ({
   isOpen,
   onClose,
@@ -118,14 +121,14 @@ export const OrganizerCreateEventModal: React.FC<OrganizerCreateEventModalProps>
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token) {
-      setError('Please sign in to save this event.');
+      setError('Sign in to save this event.');
       return;
     }
 
     const startIso = startDate ? new Date(startDate).toISOString() : '';
     const endIso = endDate ? new Date(endDate).toISOString() : '';
     if (!startIso || !endIso || new Date(endIso) <= new Date(startIso)) {
-      setError('End date & time must be after the start date & time.');
+      setError('End date and time must be after the start date and time.');
       return;
     }
 
@@ -154,9 +157,7 @@ export const OrganizerCreateEventModal: React.FC<OrganizerCreateEventModalProps>
             title: title.trim(),
             category,
             description: description.trim(),
-            cover_image:
-              coverImage.trim() ||
-              'https://images.unsplash.com/photo-1540575467063-178a50c2df87?auto=format&fit=crop&w=1200&q=80',
+            cover_image: coverImage.trim() || '/images/tech-summit.jpg',
             venue: venue.trim(),
             location: resolvedLocation,
             city: city.trim(),
@@ -183,11 +184,11 @@ export const OrganizerCreateEventModal: React.FC<OrganizerCreateEventModalProps>
 
       if (res.status === 401) {
         onAuthExpired?.();
-        throw new Error('Your session expired. Please sign in again.');
+        throw new Error('Your session expired. Sign in again to save changes.');
       }
 
       const data = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(data?.error || (isEditMode ? 'Failed to update event' : 'Failed to create event'));
+      if (!res.ok) throw new Error(data?.error || (isEditMode ? 'Could not update event.' : 'Could not create event.'));
 
       onSuccess();
       onClose();
@@ -200,169 +201,206 @@ export const OrganizerCreateEventModal: React.FC<OrganizerCreateEventModalProps>
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-zinc-950/50 p-4"
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#0C1421]/60 p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget && !loading) onClose();
       }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="create-event-title"
     >
-      <div className="relative my-8 w-full max-w-3xl space-y-6 rounded-xl border border-zinc-200 bg-white p-6 shadow-lg sm:p-8">
+      <div className="relative my-8 w-full max-w-3xl space-y-6 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] p-6 sm:p-8">
         <button
+          type="button"
           onClick={onClose}
           disabled={loading}
           aria-label="Close modal"
-          className="absolute right-5 top-5 rounded-lg p-1.5 text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-50"
+          className="absolute right-4 top-4 flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--radius-md)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg)] hover:text-[var(--text)] disabled:opacity-50"
         >
-          <X className="h-5 w-5" />
+          <X className="h-5 w-5" aria-hidden="true" />
         </button>
 
-        <div className="space-y-1 pr-8">
-          <h2 className="text-xl font-bold text-zinc-950 sm:text-2xl">
-            {isEditMode ? 'Edit Event' : 'Publish New Event'}
+        <div className="space-y-1 pr-10">
+          <h2 id="create-event-title" className="font-display text-2xl font-bold text-[var(--text)]">
+            {isEditMode ? 'Edit event' : 'Create event'}
           </h2>
-          <p className="text-xs text-zinc-600">
+          <p className="text-sm text-[var(--text-muted)]">
             {isEditMode
               ? 'Update schedule, venue details, or publishing status.'
-              : 'Configure event details and ticket pricing tiers.'}
+              : 'Set up the event listing and ticket tiers.'}
           </p>
         </div>
 
         {error && (
-          <div className="rounded-lg border border-rose-200 bg-rose-50 p-3.5 text-xs font-medium text-rose-800">
+          <div
+            role="alert"
+            className="rounded-[var(--radius-md)] bg-[var(--danger-soft)] p-3.5 text-sm font-medium text-[var(--danger)]"
+          >
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-6">
+        <form onSubmit={handleSubmit} className="space-y-7">
           <div className="space-y-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-700">1. Event Overview</h3>
+            <h3 className="font-display text-lg font-semibold text-[var(--text)]">Event details</h3>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700">Event Title</label>
+                <label htmlFor="evt-title" className="mb-1.5 block text-sm font-medium text-[var(--text)]">
+                  Event title
+                </label>
                 <input
+                  id="evt-title"
                   type="text"
                   required
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. West Africa Tech Summit 2026"
-                  className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-950 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  placeholder="West Africa Tech Summit 2026"
+                  className={FIELD_CLASS}
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700">Category</label>
+                <label htmlFor="evt-category" className="mb-1.5 block text-sm font-medium text-[var(--text)]">
+                  Category
+                </label>
                 <select
+                  id="evt-category"
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
-                  className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-950 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  className={FIELD_CLASS}
                 >
-                  <option value="Technology & AI">Technology & AI</option>
-                  <option value="Music & Concerts">Music & Concerts</option>
-                  <option value="Business & Finance">Business & Finance</option>
-                  <option value="Arts & Culture">Arts & Culture</option>
+                  <option value="Technology & AI">Technology &amp; AI</option>
+                  <option value="Music & Concerts">Music &amp; Concerts</option>
+                  <option value="Business & Finance">Business &amp; Finance</option>
+                  <option value="Arts & Culture">Arts &amp; Culture</option>
                   <option value="Sports">Sports</option>
                 </select>
               </div>
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-zinc-700">Event Description</label>
+              <label htmlFor="evt-desc" className="mb-1.5 block text-sm font-medium text-[var(--text)]">
+                Description
+              </label>
               <textarea
+                id="evt-desc"
                 required
                 rows={3}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Describe keynotes, speakers, schedule, and what attendees can expect..."
-                className="w-full resize-none rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-950 focus:border-teal-600 focus:bg-white focus:outline-none"
+                placeholder="Share the schedule, lineup, and what guests should know before attending."
+                className="w-full resize-none rounded-[var(--radius-md)] border border-[var(--line-strong)] bg-[var(--surface)] px-3.5 py-2.5 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)]"
               />
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700">Venue Name</label>
+                <label htmlFor="evt-venue" className="mb-1.5 block text-sm font-medium text-[var(--text)]">
+                  Venue name
+                </label>
                 <input
+                  id="evt-venue"
                   type="text"
                   required
                   value={venue}
                   onChange={(e) => setVenue(e.target.value)}
                   placeholder="Eko Hotel Grand Ballroom"
-                  className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-950 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  className={FIELD_CLASS}
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700">Street Address / Area</label>
+                <label htmlFor="evt-location" className="mb-1.5 block text-sm font-medium text-[var(--text)]">
+                  Street address or area
+                </label>
                 <input
+                  id="evt-location"
                   type="text"
                   required
                   value={location}
                   onChange={(e) => setLocation(e.target.value)}
                   placeholder="Plot 1415 Adetokunbo Ademola St, VI"
-                  className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-950 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  className={FIELD_CLASS}
                 />
               </div>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700">City</label>
+                <label htmlFor="evt-city" className="mb-1.5 block text-sm font-medium text-[var(--text)]">
+                  City
+                </label>
                 <input
+                  id="evt-city"
                   type="text"
                   required
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
                   placeholder="Lagos"
-                  className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-950 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  className={FIELD_CLASS}
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700">Country</label>
+                <label htmlFor="evt-country" className="mb-1.5 block text-sm font-medium text-[var(--text)]">
+                  Country
+                </label>
                 <input
+                  id="evt-country"
                   type="text"
                   required
                   value={country}
                   onChange={(e) => setCountry(e.target.value)}
                   placeholder="Nigeria"
-                  className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-950 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  className={FIELD_CLASS}
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700">Max Capacity</label>
+                <label htmlFor="evt-capacity" className="mb-1.5 block text-sm font-medium text-[var(--text)]">
+                  Max capacity
+                </label>
                 <input
+                  id="evt-capacity"
                   type="number"
                   required
                   min="1"
                   value={maxCapacity}
                   onChange={(e) => setMaxCapacity(e.target.value)}
-                  className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 font-mono text-sm tabular-nums text-zinc-950 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  className={`${FIELD_CLASS} font-mono tabular-nums`}
                 />
               </div>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700">Cover Image URL</label>
+                <label htmlFor="evt-cover" className="mb-1.5 block text-sm font-medium text-[var(--text)]">
+                  Cover image URL (optional)
+                </label>
                 <input
-                  type="url"
+                  id="evt-cover"
+                  type="text"
                   value={coverImage}
                   onChange={(e) => setCoverImage(e.target.value)}
-                  placeholder="https://images.unsplash.com/..."
-                  className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-950 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  placeholder="https://example.com/poster.jpg"
+                  className={FIELD_CLASS}
                 />
               </div>
 
               {isEditMode && (
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700">Event Status</label>
+                  <label htmlFor="evt-status" className="mb-1.5 block text-sm font-medium text-[var(--text)]">
+                    Status
+                  </label>
                   <select
+                    id="evt-status"
                     value={status}
                     onChange={(e) => setStatus(e.target.value as EventStatus)}
-                    className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-950 focus:border-teal-600 focus:bg-white focus:outline-none"
+                    className={FIELD_CLASS}
                   >
-                    <option value="PUBLISHED">Published (Visible & On Sale)</option>
-                    <option value="DRAFT">Draft (Hidden)</option>
+                    <option value="PUBLISHED">Published (visible and on sale)</option>
+                    <option value="DRAFT">Draft (hidden)</option>
                     <option value="COMPLETED">Completed</option>
                     <option value="CANCELLED">Cancelled</option>
                   </select>
@@ -372,74 +410,85 @@ export const OrganizerCreateEventModal: React.FC<OrganizerCreateEventModalProps>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700">Start Date & Time</label>
+                <label htmlFor="evt-start" className="mb-1.5 block text-sm font-medium text-[var(--text)]">
+                  Start date and time
+                </label>
                 <input
+                  id="evt-start"
                   type="datetime-local"
                   required
                   value={startDate}
                   onChange={(e) => setStartDate(e.target.value)}
-                  className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-950 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  className={FIELD_CLASS}
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700">End Date & Time</label>
+                <label htmlFor="evt-end" className="mb-1.5 block text-sm font-medium text-[var(--text)]">
+                  End date and time
+                </label>
                 <input
+                  id="evt-end"
                   type="datetime-local"
                   required
                   value={endDate}
                   onChange={(e) => setEndDate(e.target.value)}
-                  className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-950 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  className={FIELD_CLASS}
                 />
               </div>
             </div>
           </div>
 
           {!isEditMode && (
-            <div className="space-y-4 border-t border-zinc-200 pt-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-700">
-                  2. Ticket Pricing & Inventory Tiers
-                </h3>
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <h3 className="font-display text-lg font-semibold text-[var(--text)]">Ticket tiers</h3>
                 <button
                   type="button"
                   onClick={handleAddTicketType}
-                  className="flex items-center space-x-1 text-xs font-semibold text-teal-700 hover:text-teal-800"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-semibold text-[var(--accent)] transition-colors hover:bg-[var(--accent-soft)]"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>Add Ticket Tier</span>
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  <span>Add tier</span>
                 </button>
               </div>
 
               <div className="space-y-3">
                 {ticketTypes.map((tt, idx) => (
-                  <div key={idx} className="relative space-y-3 rounded-lg border border-zinc-200 bg-zinc-50 p-4">
+                  <div
+                    key={idx}
+                    className="relative space-y-3 rounded-[var(--radius-md)] bg-[var(--bg)] p-4"
+                  >
                     {ticketTypes.length > 1 && (
                       <button
                         type="button"
                         onClick={() => handleRemoveTicketType(idx)}
-                        aria-label="Remove ticket tier"
-                        className="absolute right-3 top-3 text-zinc-500 transition hover:text-rose-700"
+                        aria-label={`Remove ${tt.name || 'ticket tier'}`}
+                        className="absolute right-2 top-2 flex min-h-[40px] min-w-[40px] items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-muted)] transition-colors hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                       >
-                        <Trash2 className="h-4 w-4" />
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
                       </button>
                     )}
 
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                    <div className="grid grid-cols-1 gap-3 pr-8 sm:grid-cols-4">
                       <div className="sm:col-span-2">
-                        <label className="mb-1 block text-[11px] font-medium text-zinc-700">Tier Name</label>
+                        <label className="mb-1 block text-xs font-medium text-[var(--text)]">
+                          Tier name
+                        </label>
                         <input
                           type="text"
                           required
                           value={tt.name}
                           onChange={(e) => handleTicketTypeChange(idx, 'name', e.target.value)}
-                          placeholder="e.g. VIP Pass"
-                          className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-950"
+                          placeholder="VIP Pass"
+                          className={FIELD_CLASS}
                         />
                       </div>
 
                       <div>
-                        <label className="mb-1 block text-[11px] font-medium text-zinc-700">Price (₦)</label>
+                        <label className="mb-1 block text-xs font-medium text-[var(--text)]">
+                          Price (₦)
+                        </label>
                         <input
                           type="number"
                           required
@@ -447,12 +496,14 @@ export const OrganizerCreateEventModal: React.FC<OrganizerCreateEventModalProps>
                           value={tt.price}
                           onChange={(e) => handleTicketTypeChange(idx, 'price', e.target.value)}
                           placeholder="15000"
-                          className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 font-mono text-xs tabular-nums text-zinc-950"
+                          className={`${FIELD_CLASS} font-mono tabular-nums`}
                         />
                       </div>
 
                       <div>
-                        <label className="mb-1 block text-[11px] font-medium text-zinc-700">Quantity</label>
+                        <label className="mb-1 block text-xs font-medium text-[var(--text)]">
+                          Quantity
+                        </label>
                         <input
                           type="number"
                           required
@@ -460,7 +511,7 @@ export const OrganizerCreateEventModal: React.FC<OrganizerCreateEventModalProps>
                           value={tt.quantity}
                           onChange={(e) => handleTicketTypeChange(idx, 'quantity', e.target.value)}
                           placeholder="100"
-                          className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 font-mono text-xs tabular-nums text-zinc-950"
+                          className={`${FIELD_CLASS} font-mono tabular-nums`}
                         />
                       </div>
                     </div>
@@ -470,27 +521,27 @@ export const OrganizerCreateEventModal: React.FC<OrganizerCreateEventModalProps>
             </div>
           )}
 
-          <div className="flex justify-end gap-3 border-t border-zinc-100 pt-4">
+          <div className="flex flex-wrap justify-end gap-3 pt-2">
             <button
               type="button"
               onClick={onClose}
               disabled={loading}
-              className="rounded-lg border border-zinc-300 px-5 py-2.5 text-sm font-semibold text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50"
+              className="min-h-[44px] rounded-[var(--radius-md)] border border-[var(--line)] bg-[var(--surface)] px-5 py-2.5 text-sm font-semibold text-[var(--text)] transition-colors hover:bg-[var(--bg)] disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={loading}
-              className="rounded-lg bg-teal-700 px-6 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-teal-800 disabled:opacity-50"
+              className="min-h-[44px] rounded-[var(--radius-md)] bg-[var(--accent)] px-6 py-2.5 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
             >
               {loading
                 ? isEditMode
-                  ? 'Saving Changes...'
-                  : 'Creating Event...'
+                  ? 'Saving changes...'
+                  : 'Publishing event...'
                 : isEditMode
-                ? 'Save Changes'
-                : 'Publish Event Live'}
+                ? 'Save changes'
+                : 'Publish event'}
             </button>
           </div>
         </form>
