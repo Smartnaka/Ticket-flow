@@ -1,4 +1,4 @@
-import { Menu, X } from 'lucide-react';
+import { Menu, Moon, Sun, X } from 'lucide-react';
 import React, { useState } from 'react';
 import { UserRole } from '../types';
 
@@ -10,6 +10,8 @@ interface NavbarProps {
   onRoleSwitch: (role: 'CUSTOMER' | 'ORGANIZER') => void;
   user: any;
   onLogout: () => void;
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
 }
 
 const TicketMark: React.FC = () => (
@@ -42,6 +44,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onRoleSwitch,
   user,
   onLogout,
+  theme,
+  onToggleTheme,
 }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -98,6 +102,16 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {/* Zone 3: Mode switch & account */}
         <div className="hidden shrink-0 items-center gap-3 md:flex">
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            className="flex min-h-[40px] min-w-[40px] items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--line)] bg-[var(--surface)] px-2.5 text-[var(--text)] transition-colors hover:bg-[var(--surface-alt)]"
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          >
+            {theme === 'dark' ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
+            <span className="hidden text-xs font-medium lg:inline">{theme === 'dark' ? 'Light' : 'Dark'} mode</span>
+          </button>
           {user ? (
             <>
               {currentRole !== 'ADMIN' && <button
@@ -128,6 +142,17 @@ export const Navbar: React.FC<NavbarProps> = ({
             </button>
           )}
         </div>
+
+        {/* Theme toggle */}
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--radius-md)] text-[var(--text)] transition-colors hover:bg-[var(--bg)] md:hidden"
+          aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+        >
+          {theme === 'dark' ? <Sun className="h-5 w-5" aria-hidden="true" /> : <Moon className="h-5 w-5" aria-hidden="true" />}
+        </button>
 
         {/* Mobile menu trigger */}
         <button
