@@ -12,6 +12,7 @@ import eventRoutes from './src/routes/eventRoutes';
 import paymentRoutes from './src/routes/paymentRoutes';
 import refundRoutes from './src/routes/refundRoutes';
 import ticketRoutes from './src/routes/ticketRoutes';
+import ticketTypeRoutes from './src/routes/ticketTypeRoutes';
 import webhookRoutes from './src/routes/webhookRoutes';
 import { createRateLimiter } from './src/middleware/rateLimiter';
 
@@ -82,6 +83,7 @@ async function startServer() {
   app.use('/api/payments', paymentRateLimiter, paymentRoutes);
   app.use('/api/webhooks', webhookRateLimiter, webhookRoutes);
   app.use('/api/tickets', ticketRoutes);
+  app.use('/api/ticket-types', ticketTypeRoutes);
   app.use('/api/refunds', refundRoutes);
   app.use('/api/analytics', analyticsRoutes);
   if (process.env.NODE_ENV !== 'production') app.use('/api/dev', devRoutes);
