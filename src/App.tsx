@@ -28,7 +28,6 @@ import { OrganizerCreateEventModal } from './components/OrganizerCreateEventModa
 import { OrganizerScanner } from './components/OrganizerScanner';
 import { OrganizerTicketTierManager } from './components/OrganizerTicketTierManager';
 import { RefundModal } from './components/RefundModal';
-import { SandboxPaymentView } from './components/SandboxPaymentView';
 import { TicketCard } from './components/TicketCard';
 import { useAuth } from './context/AuthContext';
 import { Event, EventStatus, Order, Ticket as TicketTypeItem, User, UserRole } from './types';
@@ -93,7 +92,6 @@ export default function App() {
   const [currentView, setCurrentView] = useState('events');
   const [user, setUser] = useState<User | null>(null);
   const [userToken, setUserToken] = useState<string | null>(null);
-  const [sandboxPayment, setSandboxPayment] = useState<{ order: Order; provider: string } | null>(null);
 
   const [globalNotice, setGlobalNotice] = useState<{
     type: 'error' | 'info' | 'success';
@@ -150,7 +148,6 @@ export default function App() {
     localStorage.removeItem('tw_auth_token');
     setUser(null);
     setUserToken(null);
-    setSandboxPayment(null);
     setRole('CUSTOMER');
     setMyTickets([]);
     setMyOrders([]);
@@ -505,7 +502,6 @@ export default function App() {
       setUser(data.user);
       setUserToken(freshToken);
       setRole(data.user.role);
-      setSandboxPayment(null);
       setCheckoutModalOpen(false);
       setGlobalNotice({
         type: 'success',
@@ -1702,188 +1698,6 @@ export default function App() {
           </div>
         )}
 
-        {/* ADMIN OPERATIONS */}
-        {currentView === 'admin-dashboard' && role === 'ADMIN' && (
-          <div className="animate-view-enter mx-auto max-w-7xl space-y-8 px-4 py-10 sm:px-6 lg:px-8">
-            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-              <div className="space-y-2">
-                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--accent)]">
-                  <ShieldCheck className="h-4 w-4" aria-hidden="true" /> Platform operations
-                </div>
-                <h1 className="font-display text-3xl font-bold tracking-tight text-[var(--text)]">Event monitoring</h1>
-                <p className="text-sm text-[var(--text-muted)]">Review every event and respond to reports or suspicious activity. Organizers can still publish without approval.</p>
-              </div>
-              <button type="button" onClick={fetchAdminEvents} disabled={adminLoading}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-[var(--radius-md)] border border-[var(--line)] px-4 py-2 text-sm font-semibold text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-50">
-                <RefreshCw className={`h-4 w-4 ${adminLoading ? 'animate-spin' : ''}`} /> Refresh
-              </button>
-            </div>
-            {adminError && <div role="alert" className="rounded-[var(--radius-md)] bg-[var(--danger-soft)] p-4 text-sm text-[var(--danger)]">{adminError}</div>}
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              {[
-                ['All events', adminEvents.length],
-                ['Published', adminEvents.filter((e) => e.is_published && e.status === 'PUBLISHED').length],
-                ['Unpublished', adminEvents.filter((e) => !e.is_published).length],
-                ['Paid orders', adminEvents.reduce((sum, e) => sum + (e.paid_order_count || 0), 0)],
-              ].map(([label, value]) => (
-                <div key={label} className="rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] p-5">
-                  <p className="text-xs font-medium text-[var(--text-muted)]">{label}</p>
-                  <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-[var(--text)]">{value}</p>
-                </div>
-              ))}
-            </div>
-            <section className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)]">
-              <div className="border-b border-[var(--line)] px-5 py-4">
-                <h2 className="font-display text-lg font-bold text-[var(--text)]">All platform events</h2>
-              </div>
-              {adminLoading && adminEvents.length === 0 ? (
-                <p className="p-8 text-sm text-[var(--text-muted)]">Loading events…</p>
-              ) : adminEvents.length === 0 ? (
-                <p className="p-8 text-sm text-[var(--text-muted)]">No events found.</p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[900px] text-left text-sm">
-                    <thead className="border-b border-[var(--line)] bg-[var(--surface-alt)] text-xs text-[var(--text-muted)]">
-                      <tr><th className="px-4 py-3">Event</th><th className="p-3">Organizer</th><th className="p-3">Status</th><th className="p-3">Tickets sold</th><th className="p-3">Orders</th><th className="p-3 text-right">Revenue</th><th className="px-4 py-3 text-right">Moderation</th></tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--line)]">
-                      {adminEvents.map((event) => {
-                        const disabled = event.status === 'DRAFT' && !event.is_published;
-                        const locked = event.status === 'CANCELLED' || event.status === 'COMPLETED';
-                        return (
-                          <tr key={event.id} className="align-top hover:bg-[var(--bg)]/50">
-                            <td className="px-4 py-4"><p className="font-semibold text-[var(--text)]">{event.title}</p><p className="mt-1 text-xs text-[var(--text-muted)]">{event.city} · {new Date(event.start_date).toLocaleDateString('en-NG')}</p></td>
-                            <td className="p-3 text-[var(--text-muted)]">{event.organizer_name || event.organizer_id}</td>
-                            <td className="p-3"><span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-semibold text-[var(--text)]">{event.status}{!event.is_published ? ' · Hidden' : ''}</span></td>
-                            <td className="p-3 font-mono tabular-nums">{event.sold_count || 0}</td>
-                            <td className="p-3 font-mono tabular-nums">{event.order_count || 0}</td>
-                            <td className="p-3 text-right font-mono tabular-nums">₦{((event.revenue_kobo || 0) / 100).toLocaleString()}</td>
-                            <td className="px-4 py-3 text-right">
-                              <button type="button" disabled={locked || adminActionId === event.id || (!disabled && event.status === 'DRAFT')}
-                                onClick={() => moderateAdminEvent(event)}
-                                className={`min-h-[36px] rounded-[var(--radius-sm)] px-3 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${disabled ? 'bg-[var(--success-soft)] text-[var(--success)]' : 'bg-[var(--danger-soft)] text-[var(--danger)]'}`}>
-                                {adminActionId === event.id ? 'Saving…' : disabled ? 'Restore' : 'Disable'}
-                              </button>
-                              {locked && <span className="ml-2 text-xs text-[var(--text-muted)]">Final status</span>}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
-            <section className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)]">
-              <div className="flex flex-col gap-3 border-b border-[var(--line)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <h2 className="font-display text-lg font-bold text-[var(--text)]">Transaction monitoring</h2>
-                  <p className="mt-1 text-xs text-[var(--text-muted)]">Payment state, refunds and ticket fulfilment. Provider secrets and raw payloads are never exposed.</p>
-                </div>
-                <div className="flex gap-2">
-                  <input value={adminTransactionQuery} onChange={(event) => setAdminTransactionQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') fetchAdminTransactions(); }} placeholder="Search reference, customer or event" aria-label="Search transactions" className="min-h-[40px] min-w-0 rounded-[var(--radius-md)] border border-[var(--line)] bg-[var(--bg)] px-3 text-sm text-[var(--text)] sm:w-72" />
-                  <button type="button" onClick={fetchAdminTransactions} disabled={adminTransactionsLoading} className="rounded-[var(--radius-md)] border border-[var(--line)] px-3 text-sm font-semibold disabled:opacity-50">Search</button>
-                </div>
-              </div>
-              {adminTransactionsLoading && adminTransactions.length === 0 ? (
-                <p className="p-8 text-sm text-[var(--text-muted)]">Loading transactions…</p>
-              ) : adminTransactions.length === 0 ? (
-                <p className="p-8 text-sm text-[var(--text-muted)]">No transactions found.</p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[1120px] text-left text-sm">
-                    <thead className="border-b border-[var(--line)] bg-[var(--surface-alt)] text-xs text-[var(--text-muted)]">
-                      <tr><th className="px-4 py-3">Customer / event</th><th className="p-3">Reference</th><th className="p-3">Amount</th><th className="p-3">Order</th><th className="p-3">Payment</th><th className="p-3">Refund</th><th className="p-3">Tickets</th><th className="p-3">Created</th><th className="p-3">Actions</th></tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--line)]">
-                      {adminTransactions.map((tx) => (
-                        <tr key={tx.id} className="align-top hover:bg-[var(--bg)]/50">
-                          <td className="px-4 py-3"><p className="font-semibold text-[var(--text)]">{tx.customer_name}</p><p className="text-xs text-[var(--text-muted)]">{tx.customer_email}</p><p className="mt-1 text-xs text-[var(--text-muted)]">{tx.event_title}</p></td>
-                          <td className="p-3"><p className="font-mono text-xs">{tx.reference}</p><p className="mt-1 text-xs text-[var(--text-muted)]">{tx.payment_provider || 'No provider'}</p></td>
-                          <td className="p-3 whitespace-nowrap font-mono tabular-nums">{tx.currency} {(tx.amount_kobo / 100).toLocaleString()}</td>
-                          <td className="p-3"><span className="rounded-full bg-[var(--surface-alt)] px-2 py-1 text-xs font-semibold">{tx.order_status}</span></td>
-                          <td className="p-3"><span className="text-xs font-semibold">{tx.payment_status}</span></td>
-                          <td className="p-3"><span className="text-xs font-semibold">{tx.refund_status}</span>{tx.refund_amount_kobo > 0 && <p className="text-xs text-[var(--text-muted)]">{tx.currency} {(tx.refund_amount_kobo / 100).toLocaleString()}</p>}</td>
-                          <td className="p-3"><span className={tx.fulfillment_status === 'PENDING' ? 'font-semibold text-[var(--danger)]' : 'text-[var(--text)]'}>{tx.ticket_count}/{tx.expected_ticket_count}</span><p className="text-xs text-[var(--text-muted)]">{tx.fulfillment_status}</p></td>
-                          <td className="p-3 whitespace-nowrap text-xs text-[var(--text-muted)]">{new Date(tx.created_at).toLocaleString('en-NG')}</td>
-                          <td className="p-3">
-                            {tx.order_status === 'PAID' && tx.refundable_remaining_kobo > 0 && (
-                              <button type="button" onClick={async () => {
-                                const reason = window.prompt('Reason for refund (10–500 characters):');
-                                if (reason === null) return;
-                                if (reason.trim().length < 10 || reason.trim().length > 500) {
-                                  setAdminError('Enter a refund reason between 10 and 500 characters.');
-                                  return;
-                                }
-                                const rawAmount = window.prompt(`Amount to refund in NGN. Remaining: ₦${(tx.refundable_remaining_kobo / 100).toLocaleString()}. Leave blank for full remaining balance:`);
-                                if (rawAmount === null) return;
-                                const amount = rawAmount.trim() ? Math.round(Number(rawAmount) * 100) : tx.refundable_remaining_kobo;
-                                if (!Number.isSafeInteger(amount) || amount < 1 || amount > tx.refundable_remaining_kobo) {
-                                  setAdminError('Enter a valid refund amount within the remaining refundable balance.');
-                                  return;
-                                }
-                                setAdminActionId(tx.id);
-                                setAdminError('');
-                                try {
-                                  const refundResponse = await fetch('/api/refunds', {
-                                    method: 'POST',
-                                    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
-                                    body: JSON.stringify({ order_id: tx.id, reason: reason.trim(), amount_kobo: amount }),
-                                  });
-                                  const refundData = await refundResponse.json().catch(() => null);
-                                  if (!refundResponse.ok) throw new Error(refundData?.error || 'Refund request failed.');
-                                  setGlobalNotice({ type: 'success', message: refundData?.status === 'REFUNDED' ? 'Refund processed successfully.' : 'Refund request submitted. Check its status before retrying.' });
-                                  await fetchAdminTransactions();
-                                } catch (err: any) {
-                                  setAdminError(err?.message || 'Refund request failed.');
-                                } finally {
-                                  setAdminActionId(null);
-                                }
-                              }} disabled={adminActionId === tx.id} className="rounded-[var(--radius-md)] border border-[var(--line)] px-3 py-2 text-xs font-semibold text-[var(--text)] disabled:opacity-50">
-                                {adminActionId === tx.id ? 'Processing…' : 'Issue refund'}
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
-          </div>
-        )}
-
-        {/* IN-APP SANDBOX TEST PAYMENT */}
-        {currentView === 'sandbox-payment' && sandboxPayment && (
-          <SandboxPaymentView
-            order={sandboxPayment.order}
-            provider={sandboxPayment.provider}
-            token={userToken}
-            onRefreshToken={getIdToken}
-            onAuthExpired={() => handleAuthExpired('Your session expired. Sign in again.')}
-            onSuccess={(_paidOrder, count) => {
-              setSandboxPayment(null);
-              setSelectedQuantities({});
-              fetchEvents();
-              fetchMyTickets();
-              fetchMyOrders();
-              setMyTicketsTab('tickets');
-              setGlobalNotice({
-                type: 'success',
-                message: `Payment confirmed. ${count} QR ${count === 1 ? 'pass is' : 'passes are'} ready in My tickets.`,
-              });
-              setCurrentView('my-tickets');
-            }}
-            onCancelled={(message) => {
-              setSandboxPayment(null);
-              fetchEvents();
-              setGlobalNotice({ type: 'info', message });
-              setCurrentView(activeEventDetail ? 'event-detail' : 'events');
-            }}
-          />
-        )}
-
         {/* PAYMENT STATUS CALLBACK */}
         {currentView === 'payment-status' && (
           <div className="animate-view-enter mx-auto my-16 max-w-md px-4">
@@ -2023,10 +1837,6 @@ export default function App() {
           onRequireAuth={() => {
             setCheckoutModalOpen(false);
             setAuthModalOpen(true);
-          }}
-          onOpenSandboxPayment={(order, prov) => {
-            setSandboxPayment({ order, provider: prov });
-            setCurrentView('sandbox-payment');
           }}
           onOrderComplete={() => {
             setSelectedQuantities({});

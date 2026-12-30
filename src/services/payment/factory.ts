@@ -1,31 +1,37 @@
-import { BachsSandboxProvider } from './bachs';
-import { FlutterwaveSandboxProvider } from './flutterwave';
-import { PaystackSandboxProvider } from './paystack';
+import { BachsPaymentProvider } from './bachs';
+import { PaystackPaymentProvider } from './paystack';
 import { PaymentProvider } from './types';
 
-export type SupportedProviderId = 'paystack' | 'flutterwave' | 'bachs';
+export type SupportedProviderId = 'paystack' | 'bachs';
 
 let currentProviderOverride: SupportedProviderId | null = null;
 
-const paystackProvider = new PaystackSandboxProvider();
-const flutterwaveProvider = new FlutterwaveSandboxProvider();
-const bachsProvider = new BachsSandboxProvider();
+const paystackProvider = new PaystackPaymentProvider();
+const bachsProvider = new BachsPaymentProvider();
 
 const PROVIDER_ENV_KEYS: Record<SupportedProviderId, { secret: string; webhook: string }> = {
   paystack: { secret: 'PAYSTACK_SECRET_KEY', webhook: 'PAYSTACK_WEBHOOK_SECRET' },
-  flutterwave: { secret: 'FLUTTERWAVE_SECRET_KEY', webhook: 'FLUTTERWAVE_WEBHOOK_SECRET' },
   bachs: { secret: 'BACHS_SECRET_KEY', webhook: 'BACHS_WEBHOOK_SECRET' },
 };
 
-const PROVIDER_LABELS: Record<SupportedProviderId, { label: string; description: string }> = {
-  paystack: { label: 'Paystack', description: 'Cards, Bank Transfer & USSD' },
-  flutterwave: { label: 'Flutterwave', description: 'Cards, Mobile Money & Bank' },
-  bachs: { label: 'Bachs.io', description: 'Instant Collections & Transfers' },
+const PROVIDER_META: Record<
+  SupportedProviderId,
+  { label: string; description: string; logo_url: string }
+> = {
+  paystack: {
+    label: 'Paystack',
+    description: 'Cards, bank transfer and USSD',
+    logo_url: '/images/paystack-logo.png',
+  },
+  bachs: {
+    label: 'Bachs.io',
+    description: 'Hosted checkout and transfers',
+    logo_url: '/images/bachs-logo.svg',
+  },
 };
 
 export function normalizeProviderId(providerName?: string): SupportedProviderId {
   const raw = (providerName || '').toLowerCase().trim();
-  if (raw === 'flutterwave') return 'flutterwave';
   if (raw === 'bachs' || raw === 'bachs.io') return 'bachs';
   return 'paystack';
 }
@@ -33,7 +39,6 @@ export function normalizeProviderId(providerName?: string): SupportedProviderId 
 export function resolveProviderSecretKey(providerId: SupportedProviderId): string {
   const specific = process.env[PROVIDER_ENV_KEYS[providerId].secret]?.trim();
   if (specific) return specific;
-  // Shared PAYMENT_SECRET_KEY applies only to the explicitly configured PAYMENT_PROVIDER
   const envDefault = normalizeProviderId(process.env.PAYMENT_PROVIDER || 'paystack');
   if (envDefault === providerId && process.env.PAYMENT_SECRET_KEY?.trim()) {
     return process.env.PAYMENT_SECRET_KEY.trim();
@@ -51,32 +56,16 @@ export function resolveProviderWebhookSecret(providerId: SupportedProviderId): s
   return '';
 }
 
-export function isSandboxCheckoutAllowed(): boolean {
-  return process.env.NODE_ENV !== 'production';
-}
-
 export function isProviderConfigured(providerId: SupportedProviderId): boolean {
   return Boolean(resolveProviderSecretKey(providerId));
 }
 
-export function buildSandboxCheckoutUrl(callbackUrl: string | undefined, reference: string, providerId: SupportedProviderId): string {
-  let origin = (process.env.APP_URL || 'http://localhost:3000').replace(/\/$/, '');
-  if (callbackUrl) {
-    try {
-      const parsed = new URL(callbackUrl);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        origin = parsed.origin;
-      }
-    } catch {
-      // Keep fallback origin
-    }
-  }
-  return `${origin}/?sandbox_pay=${encodeURIComponent(reference)}&provider=${encodeURIComponent(providerId)}`;
+export function getProviderLabel(providerId: SupportedProviderId): string {
+  return PROVIDER_META[providerId].label;
 }
 
 export function getPaymentProvider(providerName?: string): PaymentProvider {
   const selected = normalizeProviderId(providerName || getCurrentProviderName());
-  if (selected === 'flutterwave') return flutterwaveProvider;
   if (selected === 'bachs') return bachsProvider;
   return paystackProvider;
 }
@@ -91,37 +80,29 @@ export function getCurrentProviderName(): SupportedProviderId {
 }
 
 export function getAvailableProviders() {
-  const sandboxAllowed = isSandboxCheckoutAllowed();
-  const ids: SupportedProviderId[] = ['paystack', 'flutterwave', 'bachs'];
+  const ids: SupportedProviderId[] = ['paystack', 'bachs'];
 
   const providers = ids.map((id) => {
     const configured = isProviderConfigured(id);
-    const mode: 'live' | 'sandbox' | 'unavailable' = configured
-      ? 'live'
-      : sandboxAllowed
-      ? 'sandbox'
-      : 'unavailable';
     return {
       id,
-      label: PROVIDER_LABELS[id].label,
-      description: PROVIDER_LABELS[id].description,
+      label: PROVIDER_META[id].label,
+      description: PROVIDER_META[id].description,
+      logo_url: PROVIDER_META[id].logo_url,
       configured,
-      available: mode !== 'unavailable',
-      mode,
+      available: configured,
     };
   });
 
   const configuredDefault = getCurrentProviderName();
   const preferred =
-    providers.find((p) => p.id === configuredDefault && p.mode === 'live') ||
-    providers.find((p) => p.mode === 'live') ||
-    providers.find((p) => p.id === configuredDefault && p.available) ||
-    providers.find((p) => p.available) ||
+    providers.find((p) => p.id === configuredDefault && p.configured) ||
+    providers.find((p) => p.configured) ||
+    providers.find((p) => p.id === configuredDefault) ||
     providers[0];
 
   return {
     default_provider: preferred.id,
-    sandbox_mode: preferred.mode === 'sandbox',
     providers,
   };
 }

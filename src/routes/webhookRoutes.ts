@@ -5,12 +5,11 @@ const router = Router();
 
 // POST /api/webhooks/payments
 router.post('/payments', async (req: Request, res: Response) => {
-  // Capture raw body for signature verification
   const rawPayload = (req as Request & { rawBody?: string }).rawBody || JSON.stringify(req.body);
   const signature =
+    (req.headers['x-bachs-signature-v2'] as string) ||
     (req.headers['x-bachs-signature'] as string) ||
     (req.headers['x-paystack-signature'] as string) ||
-    (req.headers['verif-hash'] as string) ||
     (req.headers['x-webhook-signature'] as string) ||
     '';
 

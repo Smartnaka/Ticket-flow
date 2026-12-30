@@ -1,10 +1,5 @@
 import crypto from 'crypto';
-import {
-  buildSandboxCheckoutUrl,
-  isSandboxCheckoutAllowed,
-  resolveProviderSecretKey,
-  resolveProviderWebhookSecret,
-} from './factory';
+import { resolveProviderSecretKey, resolveProviderWebhookSecret } from './factory';
 import {
   InitializePaymentParams,
   InitializePaymentResponse,
@@ -13,6 +8,15 @@ import {
   RefundPaymentResponse,
   VerifyPaymentResponse,
 } from './types';
+
+function toKobo(amount: unknown): number {
+  if (typeof amount === 'string' && amount.includes('.')) {
+    const parsed = Number.parseFloat(amount);
+    return Number.isFinite(parsed) ? Math.round(parsed * 100) : 0;
+  }
+  const num = Number(amount);
+  return Number.isFinite(num) ? Math.round(num) : 0;
+}
 
 export class BachsPaymentProvider implements PaymentProvider {
   public name = 'bachs';
@@ -26,72 +30,70 @@ export class BachsPaymentProvider implements PaymentProvider {
   }
 
   private get appUrl(): string {
-    return process.env.APP_URL || 'http://localhost:3000';
+    return (process.env.APP_URL || 'http://localhost:3000').replace(/\/$/, '');
+  }
+
+  private get baseUrl(): string {
+    const isTestKey =
+      this.secretKey.startsWith('sk_sandbox_') ||
+      this.secretKey.startsWith('bachs_sk_test') ||
+      this.secretKey.includes('sandbox');
+    return isTestKey ? 'https://sandbox-api.bachs.io' : 'https://api.bachs.io';
   }
 
   public async initializePayment(params: InitializePaymentParams): Promise<InitializePaymentResponse> {
     if (!this.secretKey) {
-      if (isSandboxCheckoutAllowed()) {
-        return {
-          success: true,
-          authorization_url: buildSandboxCheckoutUrl(params.callback_url, params.reference, 'bachs'),
-          access_code: `sandbox_${params.reference}`,
-          reference: params.reference,
-          provider: this.name,
-        };
-      }
       throw new Error(
-        'Bachs.io is not configured on the server. Set BACHS_SECRET_KEY or PAYMENT_SECRET_KEY to accept live payments.',
+        'Bachs.io is not configured on the server. Set BACHS_SECRET_KEY to process payments.'
       );
     }
 
-    const isSandboxKey =
-      this.secretKey.includes('test') ||
-      this.secretKey.includes('sandbox') ||
-      this.secretKey.startsWith('bachs_sk_test');
+    const customerEmail = params.email || params.customer_email || '';
+    const customerName = params.customer_name || params.metadata?.customer_name || 'Guest';
+    const callbackUrl =
+      params.callback_url || `${this.appUrl}/?ref=${encodeURIComponent(params.reference)}`;
 
-    const baseUrl = isSandboxKey ? 'https://sandbox-api.bachs.io' : 'https://api.bachs.io';
-
-    const customerEmail = params.email || params.customer_email || 'customer@example.com';
-    const customerName = params.customer_name || params.metadata?.customer_name || 'Valued Customer';
-
-    const response = await fetch(`${baseUrl}/v1/collections`, {
+    // Official Bachs Checkout Sessions API: POST /v1/checkout-sessions
+    const response = await fetch(`${this.baseUrl}/v1/checkout-sessions`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${this.secretKey}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        amount: params.amount_kobo,
-        currency: params.currency || 'NGN',
         customer: {
           email: customerEmail,
           name: customerName,
         },
-        custom_reference: params.reference,
-        reference: params.reference,
-        redirect_url: params.callback_url || `${this.appUrl}/?ref=${encodeURIComponent(params.reference)}`,
-        callback_url: params.callback_url || `${this.appUrl}/?ref=${encodeURIComponent(params.reference)}`,
+        pricing: {
+          amount: (params.amount_kobo / 100).toFixed(2),
+          currency: (params.currency || 'NGN').toUpperCase(),
+        },
+        success_url: callbackUrl,
+        return_url: callbackUrl,
+        metadata: {
+          order_id: params.order_id,
+          reference: params.reference,
+          customer_name: customerName,
+        },
       }),
     });
 
     const data = await response.json().catch(() => ({}));
-
     const authorizationUrl =
       data.checkout_url ||
-      data.authorization_url ||
-      data.link ||
       data.data?.checkout_url ||
+      data.authorization_url ||
       data.data?.authorization_url ||
-      data.data?.link ||
-      data.data?.payment_url;
+      data.link ||
+      data.data?.link;
 
     if (!response.ok || !authorizationUrl) {
       const errMsg =
         data.message ||
+        data.error?.message ||
         data.error ||
         data.detail ||
-        (data.data && data.data.message) ||
         `Bachs API returned HTTP ${response.status}: ${response.statusText}`;
       throw new Error(`Bachs API Error: ${errMsg}`);
     }
@@ -99,62 +101,76 @@ export class BachsPaymentProvider implements PaymentProvider {
     return {
       success: true,
       authorization_url: authorizationUrl,
-      access_code: data.access_code || data.data?.access_code || params.reference,
+      access_code: data.id || data.data?.id || params.reference,
       reference: params.reference,
       provider: this.name,
     };
   }
 
-  public async verifyPayment(reference: string): Promise<VerifyPaymentResponse> {
+  public async verifyPayment(referenceOrSessionId: string): Promise<VerifyPaymentResponse> {
     if (!this.secretKey) {
-      return {
-        success: false,
-        status: isSandboxCheckoutAllowed() ? 'PENDING' : 'FAILED',
-        reference,
-        amount_kobo: 0,
-        currency: 'NGN',
-        channel: 'bachs_sandbox',
-        paid_at: new Date().toISOString(),
-        raw_data: {
-          mode: isSandboxCheckoutAllowed() ? 'sandbox' : 'unconfigured',
-          error: isSandboxCheckoutAllowed() ? undefined : 'BACHS_SECRET_KEY missing',
-        },
-      };
+      throw new Error(
+        'Bachs.io is not configured on the server. Set BACHS_SECRET_KEY to verify payments.'
+      );
     }
 
-    const isSandboxKey = this.secretKey.includes('test') || this.secretKey.includes('sandbox');
-    const baseUrl = isSandboxKey ? 'https://sandbox-api.bachs.io' : 'https://api.bachs.io';
-
     try {
-      const res = await fetch(`${baseUrl}/v1/collections/${encodeURIComponent(reference)}`, {
-        headers: { Authorization: `Bearer ${this.secretKey}` },
-      });
-      const data = await res.json().catch(() => ({}));
+      const sessionRes = await fetch(
+        `${this.baseUrl}/v1/checkout-sessions/${encodeURIComponent(referenceOrSessionId)}`,
+        {
+          headers: { Authorization: `Bearer ${this.secretKey}` },
+        }
+      );
 
-      if (res.ok && data) {
+      let data = await sessionRes.json().catch(() => ({}));
+      let ok = sessionRes.ok;
+
+      // Fallback to collections endpoint if queried with a collection/payment reference
+      if (!ok) {
+        const colRes = await fetch(
+          `${this.baseUrl}/v1/collections/${encodeURIComponent(referenceOrSessionId)}`,
+          {
+            headers: { Authorization: `Bearer ${this.secretKey}` },
+          }
+        );
+        data = await colRes.json().catch(() => ({}));
+        ok = colRes.ok;
+      }
+
+      if (ok && data) {
+        const record = data.data || data;
+        const statusStr = String(record.payment_status || record.status || '').toLowerCase();
         const isPaid =
-          data.status === 'SUCCESSFUL' ||
-          data.status === 'paid' ||
-          data.status === 'succeeded' ||
-          data.status === 'SUCCESS' ||
-          data.data?.status === 'SUCCESSFUL' ||
-          data.data?.status === 'paid';
+          statusStr === 'paid' ||
+          statusStr === 'succeeded' ||
+          statusStr === 'successful' ||
+          statusStr === 'accepted' ||
+          statusStr === 'completed';
+        const isPending = statusStr === 'open' || statusStr === 'pending' || statusStr === 'incomplete';
+
+        const amountRaw =
+          record.amount ??
+          record.amount_total ??
+          record.pricing?.amount ??
+          record.total_amount ??
+          0;
 
         return {
           success: isPaid,
-          status: isPaid ? 'SUCCESSFUL' : data.status || 'PENDING',
-          reference,
-          amount_kobo: data.amount || data.data?.amount || 0,
-          currency: data.currency || data.data?.currency || 'NGN',
-          channel: data.payment_method || data.channel || 'bachs',
-          paid_at: data.paid_at || new Date().toISOString(),
+          status: isPaid ? 'SUCCESSFUL' : isPending ? 'PENDING' : 'FAILED',
+          reference: record.metadata?.reference || referenceOrSessionId,
+          amount_kobo: toKobo(amountRaw),
+          currency: String(record.currency || record.pricing?.currency || 'NGN').toUpperCase(),
+          channel: record.payment_method || record.channel || 'bachs',
+          paid_at: record.paid_at || new Date().toISOString(),
           raw_data: data,
         };
       }
+
       return {
         success: false,
         status: 'FAILED',
-        reference,
+        reference: referenceOrSessionId,
         amount_kobo: 0,
         currency: 'NGN',
         channel: 'bachs',
@@ -165,7 +181,7 @@ export class BachsPaymentProvider implements PaymentProvider {
       return {
         success: false,
         status: 'FAILED',
-        reference,
+        reference: referenceOrSessionId,
         amount_kobo: 0,
         currency: 'NGN',
         channel: 'bachs',
@@ -175,33 +191,26 @@ export class BachsPaymentProvider implements PaymentProvider {
     }
   }
 
-  public async refundPayment(params: RefundPaymentParams): Promise<RefundPaymentResponse> {
-    if (!this.secretKey && isSandboxCheckoutAllowed()) {
-      return {
-        success: true,
-        refund_reference: `sandbox_bachs_ref_${Date.now()}`,
-        status: 'REFUNDED',
-        amount_kobo: params.amount_kobo,
-        raw_data: { mode: 'sandbox' },
-      };
-    }
-    throw new Error('Bachs refunds are not implemented. Configure a supported provider before enabling refunds.');
+  public async refundPayment(_params: RefundPaymentParams): Promise<RefundPaymentResponse> {
+    throw new Error('Bachs refunds must be issued from your Bachs merchant dashboard.');
   }
 
   public verifyWebhookSignature(payloadRaw: string, signature: string): boolean {
-    if (!signature) return false;
-    const hmac = crypto.createHmac('sha512', this.webhookSecret);
-    const expectedSignature = hmac.update(payloadRaw).digest('hex');
-    const sigBuffer = Buffer.from(signature, 'utf-8');
-    const expectedBuffer = Buffer.from(expectedSignature, 'utf-8');
-    if (sigBuffer.length !== expectedBuffer.length) return false;
-    return crypto.timingSafeEqual(sigBuffer, expectedBuffer);
+    if (!signature || !this.webhookSecret) return false;
+    // Support raw hex HMAC-SHA512 (classic) and HMAC-SHA256 (v2) signatures
+    const candidates = [
+      crypto.createHmac('sha512', this.webhookSecret).update(payloadRaw).digest('hex'),
+      crypto.createHmac('sha256', this.webhookSecret).update(payloadRaw).digest('hex'),
+    ];
+    const sigBuffer = Buffer.from(signature.trim(), 'utf-8');
+    return candidates.some((expected) => {
+      const expectedBuffer = Buffer.from(expected, 'utf-8');
+      if (sigBuffer.length !== expectedBuffer.length) return false;
+      return crypto.timingSafeEqual(sigBuffer, expectedBuffer);
+    });
   }
 
   public generateWebhookSignature(payloadRaw: string): string {
-    const hmac = crypto.createHmac('sha512', this.webhookSecret);
-    return hmac.update(payloadRaw).digest('hex');
+    return crypto.createHmac('sha256', this.webhookSecret).update(payloadRaw).digest('hex');
   }
 }
-
-export const BachsSandboxProvider = BachsPaymentProvider;

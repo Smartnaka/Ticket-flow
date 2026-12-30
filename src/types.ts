@@ -119,8 +119,9 @@ export interface Payment {
   order_id: string;
   amount_kobo: number;
   currency: string;
-  provider: string; // 'paystack' | 'flutterwave'
+  provider: string; // 'paystack' | 'bachs'
   provider_reference: string;
+  provider_session_id?: string;
   status: PaymentStatus;
   authorization_url?: string;
   channel?: string;

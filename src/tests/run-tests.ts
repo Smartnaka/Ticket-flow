@@ -8,7 +8,7 @@ import eventRoutes from '../routes/eventRoutes';
 import paymentRoutes from '../routes/paymentRoutes';
 import { AuthService } from '../services/auth';
 import { EmailService } from '../services/email';
-import { PaystackSandboxProvider } from '../services/payment/paystack';
+import { PaystackPaymentProvider } from '../services/payment/paystack';
 import { TicketService } from '../services/ticket';
 import { WebhookService } from '../services/webhook';
 import {
@@ -132,7 +132,11 @@ async function runAllTests() {
     },
   });
 
-  const paystackProvider = new PaystackSandboxProvider();
+  const prevPaystackWebhookSecret = process.env.PAYSTACK_WEBHOOK_SECRET;
+  if (!prevPaystackWebhookSecret) {
+    process.env.PAYSTACK_WEBHOOK_SECRET = 'tw_test_webhook_secret';
+  }
+  const paystackProvider = new PaystackPaymentProvider();
   const validSignature = paystackProvider.generateWebhookSignature(rawPayload);
 
   // Test 3a: Invalid signature
@@ -335,6 +339,8 @@ async function runAllTests() {
   const lateFailSig = paystackProvider.generateWebhookSignature(lateFailPayload);
   await WebhookService.processPaymentWebhook('paystack', lateFailPayload, lateFailSig);
   assert(db.orders.get(concurrentOrdId)?.status === 'PAID', 'Late charge.failed webhook cannot cancel an already PAID order');
+  if (prevPaystackWebhookSecret === undefined) delete process.env.PAYSTACK_WEBHOOK_SECRET;
+  else process.env.PAYSTACK_WEBHOOK_SECRET = prevPaystackWebhookSecret;
 
   // TEST 7: Development JWT fallback secret when JWT_SECRET is unset
   console.log('\n7. AUTH TEST: Development JWT Secret Fallback');
@@ -500,12 +506,12 @@ async function runAllTests() {
     db.users.delete(adminTestUserId);
   }
 
-  // TEST 11: Payment providers discovery & dev sandbox checkout end-to-end
-  console.log('\n11. PAYMENT TEST: Providers Discovery & Dev Sandbox Checkout');
-  const buyerId = `usr_buyer_sb_${Date.now()}`;
+  // TEST 11: Live-only Paystack & Bachs.io providers (no Flutterwave, no simulation)
+  console.log('\n11. PAYMENT TEST: Live-Only Paystack & Bachs.io Providers');
+  const buyerId = `usr_buyer_live_${Date.now()}`;
   const buyer = {
     id: buyerId,
-    name: 'Sandbox Buyer',
+    name: 'Live Checkout Buyer',
     email: `buyer-${Date.now()}@example.com`,
     role: 'CUSTOMER' as const,
     is_verified: true,
@@ -527,13 +533,18 @@ async function runAllTests() {
 
     const provRes = await fetch(`${baseUrl}/api/payments/providers`);
     const provData = await provRes.json();
+    const ids = Array.isArray(provData.providers) ? provData.providers.map((p: any) => p.id) : [];
+    const hasLogos = Array.isArray(provData.providers) && provData.providers.every((p: any) => Boolean(p.logo_url));
     assert(
       provRes.status === 200 &&
         provData.default_provider === 'paystack' &&
-        provData.sandbox_mode === true &&
-        Array.isArray(provData.providers) &&
-        provData.providers.length === 3,
-      'GET /api/payments/providers returns Paystack default in sandbox mode when keys are unset',
+        ids.length === 2 &&
+        ids.includes('paystack') &&
+        ids.includes('bachs') &&
+        !ids.includes('flutterwave') &&
+        hasLogos &&
+        !('sandbox_mode' in provData),
+      'GET /api/payments/providers returns only Paystack and Bachs.io with official logo URLs',
     );
 
     const coRes = await fetch(`${baseUrl}/api/checkout`, {
@@ -552,6 +563,19 @@ async function runAllTests() {
     const coData = await coRes.json();
     assert(coRes.status === 201 && Boolean(coData.order?.payment_reference), 'Customer checkout creates pending order');
 
+    const flwRes = await fetch(`${baseUrl}/api/payments/initialize`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${buyerToken}`,
+      },
+      body: JSON.stringify({
+        order_id: coData.order.id,
+        provider_name: 'flutterwave',
+      }),
+    });
+    assert(flwRes.status === 400, 'Flutterwave is rejected as unsupported provider');
+
     const initRes = await fetch(`${baseUrl}/api/payments/initialize`, {
       method: 'POST',
       headers: {
@@ -564,34 +588,20 @@ async function runAllTests() {
         callback_url: `${baseUrl}/?ref=${coData.order.payment_reference}`,
       }),
     });
-    const initData = await initRes.json();
     assert(
-      initRes.status === 200 &&
-        initData.provider_mode === 'sandbox' &&
-        String(initData.authorization_url).includes('sandbox_pay='),
-      'Payment initialize returns in-app sandbox checkout URL when keys are unset',
+      initRes.status === 503,
+      'Unconfigured live payment provider returns HTTP 503 (no simulated checkout)',
     );
 
-    const completeRes = await fetch(`${baseUrl}/api/payments/sandbox/complete`, {
+    const sbRes = await fetch(`${baseUrl}/api/payments/sandbox/complete`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${buyerToken}`,
       },
-      body: JSON.stringify({
-        reference: coData.order.payment_reference,
-        provider: 'paystack',
-        outcome: 'success',
-      }),
+      body: JSON.stringify({ reference: coData.order.payment_reference, outcome: 'success' }),
     });
-    const completeData = await completeRes.json();
-    assert(
-      completeRes.status === 200 &&
-        completeData.status === 'PAID' &&
-        Array.isArray(completeData.tickets) &&
-        completeData.tickets.length === 1,
-      'Sandbox payment completion marks order PAID and issues QR ticket',
-    );
+    assert(sbRes.status === 404, 'Sandbox simulation endpoint is removed (HTTP 404)');
   } finally {
     payServer.close();
     db.users.delete(buyerId);

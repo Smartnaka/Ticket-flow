@@ -20,7 +20,7 @@ router.post('/simulate-webhook', async (req: Request, res: Response) => {
     return res.status(404).json({ error: `Order with reference ${payment_reference} not found` });
   }
 
-  const provider = provider_name === 'paystack' || provider_name === 'flutterwave' || provider_name === 'bachs'
+  const provider = provider_name === 'paystack' || provider_name === 'bachs'
     ? provider_name
     : getCurrentProviderName();
   const defaultEventType = provider === 'bachs' ? 'collection.succeeded' : 'charge.success';
@@ -70,11 +70,11 @@ router.get('/config', (req: Request, res: Response) => {
 // POST /api/dev/set-provider
 router.post('/set-provider', (req: Request, res: Response) => {
   const { provider } = req.body;
-  if (provider === 'paystack' || provider === 'flutterwave' || provider === 'bachs') {
+  if (provider === 'paystack' || provider === 'bachs') {
     setPaymentProviderDefault(provider);
     return res.json({ success: true, active_payment_provider: provider });
   }
-  res.status(400).json({ error: 'Invalid provider. Must be paystack, flutterwave, or bachs' });
+  res.status(400).json({ error: 'Invalid provider. Must be paystack or bachs' });
 });
 
 export default router;
