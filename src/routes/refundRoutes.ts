@@ -37,19 +37,30 @@ router.post('/', async (req: Request, res: Response) => {
     return res.status(400).json({ error: `Cannot refund order in ${order.status} state` });
   }
 
-  const refundAmountKobo = Number(amount_kobo) || order.total_kobo;
-  if (!Number.isInteger(refundAmountKobo) || refundAmountKobo < 1 || refundAmountKobo > order.total_kobo) return res.status(400).json({ error: 'amount_kobo must be a positive integer no greater than the order total' });
-
-  // Find payment
-  let paymentRecord = undefined;
-  for (const p of db.payments.values()) {
-    if (p.order_id === order.id) {
-      paymentRecord = p;
-      break;
-    }
+  const existingRefunds = Array.from(db.refunds.values()).filter((refund) => refund.order_id === order.id);
+  const reservedRefundAmount = existingRefunds
+    .filter((refund) => refund.status === 'PENDING' || refund.status === 'PROCESSING' || refund.status === 'REFUNDED')
+    .reduce((sum, refund) => sum + refund.amount_kobo, 0);
+  const remainingRefundable = Math.max(0, order.total_kobo - reservedRefundAmount);
+  const refundAmountKobo = amount_kobo === undefined || amount_kobo === null || amount_kobo === ''
+    ? remainingRefundable
+    : Number(amount_kobo);
+  if (!Number.isSafeInteger(refundAmountKobo) || refundAmountKobo < 1 || refundAmountKobo > remainingRefundable) {
+    return res.status(400).json({ error: 'Refund amount exceeds the remaining refundable balance.', remaining_refundable_kobo: remainingRefundable });
+  }
+  if (existingRefunds.some((refund) => refund.status === 'PENDING' || refund.status === 'PROCESSING')) {
+    return res.status(409).json({ error: 'A refund is already pending for this order. Wait for the provider result before retrying.' });
   }
 
-  const provider = getPaymentProvider(paymentRecord?.provider);
+  // Only refund against a successful payment, preferring the most recent one.
+  const paymentRecord = Array.from(db.payments.values())
+    .filter((payment) => payment.order_id === order.id && ['SUCCESSFUL', 'PARTIALLY_REFUNDED'].includes(payment.status))
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+  if (!paymentRecord) {
+    return res.status(409).json({ error: 'No successful payment is available to refund.' });
+  }
+
+  const provider = getPaymentProvider(paymentRecord.provider);
 
   try {
     const refundRes = await provider.refundPayment({
@@ -76,17 +87,24 @@ router.post('/', async (req: Request, res: Response) => {
 
     // A pending refund must not revoke admission before provider confirmation.
     if (refundRes.status === 'REFUNDED') {
-      order.status = 'REFUNDED';
-      order.updated_at = new Date().toISOString();
-      db.orders.set(order.id, order);
-
-    // Update tickets status
-      for (const tkt of db.tickets.values()) {
-        if (tkt.order_id === order.id) {
-          tkt.status = 'REFUNDED';
-          db.tickets.set(tkt.id, tkt);
+      const cumulativeRefunded = existingRefunds
+        .filter((refund) => refund.status === 'REFUNDED')
+        .reduce((sum, refund) => sum + refund.amount_kobo, 0) + refundAmountKobo;
+      const isFullyRefunded = cumulativeRefunded >= order.total_kobo;
+      if (isFullyRefunded) {
+        order.status = 'REFUNDED';
+        for (const ticket of db.tickets.values()) {
+          if (ticket.order_id === order.id && ticket.status !== 'USED') {
+            ticket.status = 'REFUNDED';
+            db.tickets.set(ticket.id, ticket);
+          }
         }
       }
+      order.updated_at = new Date().toISOString();
+      db.orders.set(order.id, order);
+      paymentRecord.status = isFullyRefunded ? 'REFUNDED' : 'PARTIALLY_REFUNDED';
+      paymentRecord.updated_at = new Date().toISOString();
+      db.payments.set(paymentRecord.id, paymentRecord);
     }
 
     // Email notification (best-effort; do not fail refund if email delivery is down)
