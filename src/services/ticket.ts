@@ -116,57 +116,53 @@ export class TicketService {
     organizerId: string,
     scannedByUserId: string,
   ): Promise<{ success: boolean; message: string; ticket?: Ticket }> {
-    return db.runInTransaction(() => {
-      let ticketNum = scannedData.trim();
+    let ticketNum = scannedData.trim();
 
-      // Try parsing JSON QR payload if applicable
-      try {
-        const parsed = JSON.parse(scannedData);
-        if (parsed?.tkt) ticketNum = parsed.tkt;
-      } catch {
-        // Raw ticket string input
+    // Try parsing JSON QR payload if applicable
+    try {
+      const parsed = JSON.parse(scannedData);
+      if (parsed?.tkt) ticketNum = parsed.tkt;
+    } catch {
+      // Raw ticket string input
+    }
+
+    let ticket: Ticket | undefined;
+    for (const candidate of db.tickets.values()) {
+      if (candidate.ticket_number === ticketNum || candidate.qr_code_hash === scannedData || candidate.id === scannedData) {
+        ticket = candidate;
+        break;
       }
+    }
 
-      let ticket: Ticket | undefined = undefined;
-      for (const t of db.tickets.values()) {
-        if (t.ticket_number === ticketNum || t.qr_code_hash === scannedData || t.id === scannedData) {
-          ticket = t;
-          break;
-        }
-      }
+    if (!ticket) return { success: false, message: '✕ Ticket Not Found. Invalid or fake QR code.' };
 
-      if (!ticket) {
-        return { success: false, message: '✕ Ticket Not Found. Invalid or fake QR code.' };
-      }
+    const event = db.getEventById(ticket.event_id);
+    if (!event) return { success: false, message: '✕ Event associated with ticket no longer exists.' };
+    if (event.organizer_id !== organizerId) {
+      return { success: false, message: '✕ Ticket belongs to a different organizer event.' };
+    }
+    if (ticket.status === 'USED') {
+      return {
+        success: false,
+        message: `✕ Ticket Already Used! Scanned at ${new Date(ticket.scanned_at || '').toLocaleTimeString()} by ${ticket.scanned_by || 'staff'}.`,
+        ticket,
+      };
+    }
+    if (ticket.status === 'CANCELLED' || ticket.status === 'REFUNDED') {
+      return { success: false, message: `✕ Ticket is ${ticket.status}. Entry denied.` };
+    }
+    if (ticket.status !== 'VALID') {
+      return { success: false, message: '✕ Ticket is not eligible for entry.' };
+    }
 
-      const event = db.getEventById(ticket.event_id);
-      if (!event) {
-        return { success: false, message: '✕ Event associated with ticket no longer exists.' };
-      }
-
-      if (event.organizer_id !== organizerId) {
-        return { success: false, message: '✕ Ticket belongs to a different organizer event.' };
-      }
-
-      if (ticket.status === 'USED') {
-        return {
-          success: false,
-          message: `✕ Ticket Already Used! Scanned at ${new Date(ticket.scanned_at || '').toLocaleTimeString()} by ${ticket.scanned_by || 'staff'}.`,
-          ticket,
-        };
-      }
-
-      if (ticket.status === 'CANCELLED' || ticket.status === 'REFUNDED') {
-        return { success: false, message: `✕ Ticket is ${ticket.status}. Entry denied.` };
-      }
-
-      // Mark as USED
-      ticket.status = 'USED';
-      ticket.scanned_at = new Date().toISOString();
-      ticket.scanned_by = scannedByUserId;
-      db.tickets.set(ticket.id, ticket);
-
-      db.addAuditLog({
+    const checkedInTicket: Ticket = {
+      ...ticket,
+      status: 'USED',
+      scanned_at: new Date().toISOString(),
+      scanned_by: scannedByUserId,
+    };
+    try {
+      db.persistTicketCheckIn(checkedInTicket, {
         actor_id: scannedByUserId,
         actor_role: 'ORGANIZER',
         action: 'TICKET_SCANNED',
@@ -174,12 +170,14 @@ export class TicketService {
         entity_id: ticket.id,
         details_json: JSON.stringify({ ticketNumber: ticket.ticket_number, eventId: event.id }),
       });
+    } catch {
+      return { success: false, message: '✕ Check-in could not be saved. Please retry.' };
+    }
 
-      return {
-        success: true,
-        message: `✓ Ticket Valid! Welcome ${ticket.customer_name} (${ticket.ticket_type_name})`,
-        ticket,
-      };
-    });
+    return {
+      success: true,
+      message: `✓ Ticket Valid! Welcome ${ticket.customer_name} (${ticket.ticket_type_name})`,
+      ticket: checkedInTicket,
+    };;
   }
 }
