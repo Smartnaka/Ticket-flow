@@ -128,8 +128,8 @@ class DatabaseEngine {
     this.auditLogs = state.auditLogs || []; this.sentEmails = state.sentEmails || []; this.resetTokens = new Map(state.resetTokens || []);
   }
 
-  private persist() {
-    if (this.isRestoring || this.persistenceBatchDepth > 0) return;
+  private persist(force = false) {
+    if (this.isRestoring || (this.persistenceBatchDepth > 0 && !force)) return;
     const state = {
       users: [...this.users], userPasswords: [...this.userPasswords], organizers: [...this.organizers], events: [...this.events],
       ticketTypes: [...this.ticketTypes], orders: [...this.orders], orderItems: [...this.orderItems], tickets: [...this.tickets],
@@ -633,7 +633,7 @@ class DatabaseEngine {
       };
       this.ticketTypes.set(ticket.ticket_type_id, updatedType);
       this.tickets.set(ticket.id, ticket);
-      this.persist();
+      this.persist(true);
       this.sqlite.exec('COMMIT');
     } catch (error) {
       try { this.sqlite.exec('ROLLBACK'); } catch { /* transaction may already be closed */ }
