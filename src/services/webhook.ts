@@ -91,10 +91,17 @@ export class WebhookService {
         }
 
         if (order.status === 'PAID') {
+          // Payment is already confirmed. Retry idempotent ticket fulfilment so
+          // a previous partial QR-generation failure can recover on webhook retry.
+          const tickets = await TicketService.generateTicketsForOrder(order.id);
           webhookRecord.processing_status = 'PROCESSED';
           webhookRecord.processed_at = new Date().toISOString();
+          webhookRecord.error_message = undefined;
           db.webhookEvents.set(providerEventId, webhookRecord);
-          return { statusCode: 200, response: { status: 'already_paid', order_id: order.id } };
+          return {
+            statusCode: 200,
+            response: { status: 'already_paid', fulfillment_status: 'COMPLETE', order_id: order.id, tickets_generated: tickets.length },
+          };
         }
 
         if (order.status !== 'PENDING') {
